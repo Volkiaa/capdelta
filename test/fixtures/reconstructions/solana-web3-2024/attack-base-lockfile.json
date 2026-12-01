@@ -1,0 +1,17 @@
+{
+  "name": "reconstruction-project",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "reconstruction-project",
+      "version": "1.0.0"
+    },
+    "node_modules/@solana/web3.js": {
+      "version": "1.95.5",
+      "resolved": "https://registry.npmjs.org/@solana/web3.js/-/web3.js-1.95.5.tgz",
+      "integrity": "sha512-r3apSV7HOmdNv5rgGdk4W+hWadGcKeebNTN59ZJuYGxM7gFfx+Xs/KSWivliJ9uouJRolc5D9CJO0E5Xldj71w=="
+    }
+  }
+}

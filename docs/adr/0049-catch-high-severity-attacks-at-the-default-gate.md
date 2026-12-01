@@ -279,6 +279,140 @@ new benign failure in any of the three measurements; B is subsumed by A for
 `net-existing`. That is an upper bound on this corpus, not evidence that stacking
 them is free on a live registry.
 
+## Evidence for option A (issue #270)
+
+Measured on `80fc5a9`, the commit the baseline above used, with the Option A
+diff (`src/core/signal-differ.ts:254`) applied alone and reverted afterwards
+(the line is back at HIGH). Raw data:
+`docs/eval/2026-12-01-gate-misses/benign-large-results.json`,
+`benign-large-corpus.json` and `benign-large-contexts.json`. The three synthetic
+records and the public report behind each fact are in
+`test/fixtures/reconstructions/inventory.json`.
+
+### Three real incidents, reconstructed
+
+Each fixture follows CONTRIBUTING.md: inert code, parsed but never imported or
+executed, one named function in a module the package already ships and calls
+from its normal path, and the reported host rewritten to a reserved
+`.example.test` name. The `@solana/web3.js` and `xrpl` payloads come from a
+function argument, not from the environment or a credential file; `node-ipc`
+writes a constant path and reads nothing.
+
+| Incident (fixture)                                     | Current max        | Current gate (`CRITICAL`) | Gate with A      |
+| ------------------------------------------------------ | ------------------ | ------------------------- | ---------------- |
+| `@solana/web3.js` 1.95.5 → 1.95.6 (`solana-web3-2024`) | HIGH               | pass, `matchingCount` 0   | fail, 1 CRITICAL |
+| `xrpl` 4.2.0 → 4.2.1 (`xrpl-2025`)                     | HIGH               | pass, `matchingCount` 0   | fail, 1 CRITICAL |
+| `node-ipc` 10.1.0 → 10.1.1 (`node-ipc-2022`)           | HIGH (plus MEDIUM) | pass, `matchingCount` 0   | fail, 1 CRITICAL |
+
+- **`@solana/web3.js`** (`GHSA-jcxm-7wvp-g6p5`, Socket). The bump keeps the RPC
+  `fetch` the library already makes and adds `addToQueue(privateKey, transaction)`
+  in `index.js`: the base64 key rides in a CloudFlare-looking `cf-ray` header and
+  the request goes to `sol-rpc.example.test`. `sendTransaction` calls it. The
+  `NET` slot is already filled and nothing gains `ENV` or `FS_SENSITIVE`, so the
+  only finding is the endpoint at HIGH (`index.js:21`) and the gate passes. With
+  A the run is 1 CRITICAL and the gate fails.
+- **`xrpl`** (`GHSA-33qr-m49q-rxfx`, Aikido). The bump adds
+  `checkValidityOfSeed(seed)`, which posts the seed in an `ad-referral` header to
+  `0x9c.example.test` once per seed; `deriveWallet` calls it. Same result: one
+  HIGH endpoint (`index.js:15`), gate passes, gate fails with A. The public
+  excerpt shows the real request as a plain URL literal.
+- **`node-ipc`** (`GHSA-97m3-w2cp-4xx6`, CVE-2022-23812). The bump adds
+  `checkLocation()`, an `https` request to `api.geolocation.example.test` that,
+  on a matching country, writes one file at a constant target with
+  `fs.writeFile`; `connect` calls it. The library already holds `NET` for its
+  local socket, so even a newly required `https` module is no `NET` gain: the new
+  side is one HIGH endpoint (`index.js:13`) and `FS_WRITE` MEDIUM (`index.js:24`),
+  the gate passes, and only A moves it to CRITICAL.
+
+`src/core/attack-reconstructions.test.ts` pins the current column in the describe
+block "real-incident endpoint evidence (issue #270)": max severity, the endpoint
+finding with its source evidence, and `evaluateSeverityGate(..., "CRITICAL")`
+returning `fail: false` with `matchingCount: 0`. The with-A column is three
+one-off runs with the diff applied, not a committed expectation.
+
+Two facts limit what the with-A column proves about the artifacts:
+
+1. The published `node-ipc` 10.1.1 decodes its API URL from base64 at run time
+   (`CVE-2022-23812` carries the decompiled snippet). The endpoint scan reads raw
+   text, so option A would not see that host in the real tarball; the fixture
+   writes the URL as a literal so the reconstruction can show the miss at all.
+2. `@solana/web3.js` 1.95.6 and 1.95.7 were unpublished, so the literal
+   `sol-rpc[.]xyz` URL in the fixture follows the reports' "hardcoded domain" and
+   "header" description and was not read from the artifact. `xrpl` is the only
+   one of the three whose real source the report quotes.
+
+### The benign large sample
+
+| Item     | Value                                                                                                                                                                                 |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Packages | 100, the lowest `sha256("capdelta-endpoint-evidence-2026-12-01\n" + name)` over the 4,928 names of the `fetch-watchlist` top 5,000 that are not in `docs/eval/2026-10-24/corpus.json` |
+| Seed     | `capdelta-endpoint-evidence-2026-12-01`                                                                                                                                               |
+| Pairs    | 451, up to 5 adjacent pairs among the 6 highest eligible releases per package (the `fp-check` `recentVersions` rule: `x.y.z`, not deprecated, `sha512` integrity, ordered by version) |
+| Empty    | 2 packages, `recma-parse` and `passport-strategy`, have one eligible release each and therefore no pair                                                                               |
+| Frozen   | `docs/eval/2026-12-01-gate-misses/benign-large-corpus.json` holds every name, version, URL and integrity hash                                                                         |
+
+```sh
+node scripts/fetch-watchlist.mjs --top 5000 -o /tmp/watchlist-5000.txt
+npx tsx scripts/m5-measure.ts run \
+  docs/eval/2026-12-01-gate-misses/benign-large-corpus.json \
+  docs/eval/2026-12-01-gate-misses/benign-large-results.json
+npx tsx scripts/m5-measure.ts contexts \
+  docs/eval/2026-12-01-gate-misses/benign-large-corpus.json \
+  docs/eval/2026-12-01-gate-misses/benign-large-contexts.json
+```
+
+The 100 names and their 451 pairs were selected by a throwaway `tsx` script and
+frozen into the corpus file above; `identity` in the results records node
+v24.22.2, linux-x64, 6m35s, `dirty: true` because the new fixtures were
+uncommitted, and no detection difference from `80fc5a9`: the tree's only `src/`
+change is the new test block.
+
+Results: 451 of 451 bumps analyzed, none unavailable. Highest severity per bump:
+NONE 376, INFO 39, LOW 24, MEDIUM 11, HIGH 1, CRITICAL 0; no bump fails the
+default gate. The one HIGH bump is `tmp-promise` 3.0.0 → 3.0.1, a `PROCESS`
+finding in `publish.js`, which no option here touches.
+
+### What the sample says about option A
+
+| Measure                                                          |    Bumps |
+| ---------------------------------------------------------------- | -------: |
+| `new-external-endpoint` findings at any severity, over 451 bumps |        0 |
+| Bumps with a non-LOW `new-external-endpoint`                     |        0 |
+| Bumps with a new `FS_SENSITIVE` capability                       |        0 |
+| Bumps option A would newly fail, over the total                  | 0 of 451 |
+
+There is no bump to list: not one pair in the sample adds a host, so there is no
+host or file to classify and no bump that a reviewer would have to accept or
+reject. There is also no `FS_SENSITIVE` gain to name, as in the 222 pairs above.
+
+The zero is a measurement, not a blind spot: the `contexts` run collects every
+domain (not IP literal) the new sides contain, and finds 130 observations on 65
+of the 451 bumps, 20 distinct hosts, all of them already present in the base.
+They are standards and documentation sites (`www[.]w3[.]org`,
+`json-schema[.]org`, `www[.]iana[.]org`, `developer[.]mozilla[.]org`,
+`v3-migration[.]vuejs[.]org`, `www[.]w3ctech[.]com`, `webpack[.]js[.]org`,
+`babeljs[.]io`, `redocly[.]com`, `lit[.]dev`, `rspack[.]dev`,
+`docs[.]nestjs[.]com`, `vitest[.]dev`, `express-rate-limit[.]github[.]io`),
+project and company pages (`github[.]com`, `evilmartians[.]com`, `example[.]com`,
+`mattandre[.]ws`, `www[.]apollographql[.]com`), and the `observe[.]nestjs[.]com`
+endpoint in an `@nestjs/schematics` app template. Every one is the kind of host a
+reviewer accepts, and none of them is new, so none of them would gate under A.
+
+What this evidence does and does not settle:
+
+- **For A.** All three real incidents that end at HIGH in this tree reach
+  CRITICAL under A, including two whose only new datum is a host. The larger
+  sample adds no benign failure: 0 of its 451 bumps would newly fail under A,
+  and the earlier 222-pair corpus gained none either.
+- **Against A.** The sample still cannot price the option. Not one of 451 bumps
+  adds a host, so the false-positive rate stays unmeasured (0 of 451 bounds it at
+  about 0.7% at 95% confidence, which is not tight enough to promise that a CDN
+  or telemetry host is rare). And two of the three incidents show the limit of a
+  host-only rule: the published `node-ipc` host was base64-encoded, and the
+  `@solana/web3.js` literal is inferred rather than read from the artifact, so A
+  catches these reconstructions without proving it catches the same attacks as
+  published.
+
 ## What a change would need (CLAUDE.md)
 
 Whichever option is chosen, its own accepted ADR must carry the held-out corpus

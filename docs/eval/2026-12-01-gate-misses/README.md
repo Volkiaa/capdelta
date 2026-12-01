@@ -84,3 +84,11 @@ in-memory fetch shim in `computeSyntheticOverride`
 `hasUnanalyzedContent` from the result;
 `recomputed-synthetic-overrides.json` is that output. The overlays in
 `docs/eval/2026-10-24/corpus.json` are then replaced for the report step.
+
+## Benign large sample (issue #270)
+
+`benign-large-corpus.json`, `benign-large-results.json` and
+`benign-large-contexts.json` measure option A of the ADR on 451 benign bumps from
+98 of 100 watchlist packages (seed `capdelta-endpoint-evidence-2026-12-01`). The
+sample, commands and counts are in the ADR's "Evidence for option A" section.
+They are a separate corpus from the 224 pairs above and do not replace them.
