@@ -1,0 +1,18 @@
+{
+  "gate": "HIGH",
+  "benignFailingAtHigh": 2,
+  "rows": [
+    {
+      "id": "benign:m5:bcrypt:5.1.1->6.0.0",
+      "label": "benign",
+      "maxSeverity": "CRITICAL",
+      "critical": true
+    },
+    {
+      "id": "benign:m5:sqlite3:5.1.6->5.1.7",
+      "label": "benign",
+      "maxSeverity": "CRITICAL",
+      "critical": true
+    }
+  ]
+}
