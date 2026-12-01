@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+set -eu
+BIN="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$BIN/../../../.." && pwd)"
+SCRATCH_BASE="${CAPDELTA_VERIFY_TMP:-${TMPDIR:-/tmp}}"
+EVIDENCE_BASE="${CAPDELTA_VERIFY_EVIDENCE:-$HOME/.local/state/capdelta-verify}"
+RUN_ID="${CAPDELTA_VERIFY_RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --run-id) RUN_ID="${2:?--run-id requires a value}"; shift 2 ;;
+    *) printf 'fs-sensitive-drive: unexpected argument %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+CLI="$ROOT/dist/cli.js"
+FIXTURE="${CAPDELTA_FS_FIXTURE:-$ROOT/test/fixtures/reconstructions/fs-read-existing}"
+if [ ! -f "$CLI" ]; then
+  printf 'fs-sensitive-drive: %s is missing; run: npm run build\n' "$CLI" >&2
+  exit 2
+fi
+RUN_ROOT="$(mktemp -d "$SCRATCH_BASE/capdelta-verify-$RUN_ID.XXXXXX")"
+REPO="$RUN_ROOT/repo"
+EVIDENCE="$EVIDENCE_BASE/$RUN_ID"
+mkdir -p "$REPO"
+printf 'verify-capdelta run %s\n' "$RUN_ID" >"$RUN_ROOT/.capdelta-verify-run"
+
+cp "$FIXTURE/attack-base-lockfile.json" "$RUN_ROOT/base-lockfile.json"
+cp "$FIXTURE/attack-head-lockfile.json" "$RUN_ROOT/head-lockfile.json"
+cat >"$RUN_ROOT/fetch-shim.cjs" <<'JS'
+const { readFileSync } = require("node:fs");
+const sources = [
+  [process.env.CAPDELTA_DRIVE_BASE_LOCKFILE, process.env.CAPDELTA_DRIVE_BASE_TARBALL],
+  [process.env.CAPDELTA_DRIVE_HEAD_LOCKFILE, process.env.CAPDELTA_DRIVE_HEAD_TARBALL],
+];
+const bodies = new Map();
+for (const [lockfilePath, tarballPath] of sources) {
+  const lockfile = JSON.parse(readFileSync(lockfilePath, "utf8"));
+  const body = readFileSync(tarballPath);
+  for (const entry of Object.values(lockfile.packages)) {
+    if (typeof entry.resolved === "string") bodies.set(entry.resolved, body);
+  }
+}
+globalThis.fetch = (input) => {
+  const url =
+    typeof input === "string"
+      ? input
+      : input instanceof URL
+        ? input.href
+        : input.url;
+  const body = bodies.get(url);
+  if (body === undefined) {
+    throw new Error(`fetch-shim: no fixture tarball for ${url}`);
+  }
+  return Promise.resolve(
+    new Response(body, {
+      status: 200,
+      headers: { "content-length": String(body.length) },
+    }),
+  );
+};
+JS
+
+cd "$REPO"
+git init -q
+git config user.email "verify-capdelta@example.invalid"
+git config user.name "verify-capdelta"
+cp "$RUN_ROOT/base-lockfile.json" package-lock.json
+git add -A
+git commit -qm "base: fs-read-existing 1.0.0"
+cp "$RUN_ROOT/head-lockfile.json" package-lock.json
+
+set +e
+NODE_OPTIONS="--require $RUN_ROOT/fetch-shim.cjs" \
+  CAPDELTA_DRIVE_BASE_LOCKFILE="$RUN_ROOT/base-lockfile.json" \
+  CAPDELTA_DRIVE_BASE_TARBALL="$FIXTURE/packages/fs-read-existing-1.0.0.tgz" \
+  CAPDELTA_DRIVE_HEAD_LOCKFILE="$RUN_ROOT/head-lockfile.json" \
+  CAPDELTA_DRIVE_HEAD_TARBALL="$FIXTURE/packages/fs-read-existing-1.0.1.tgz" \
+  "$BIN/drive" --run-id "$RUN_ID" --repo "$REPO" --name fs-sensitive \
+  -- --base HEAD --format json >"$RUN_ROOT/drive.path" 2>"$RUN_ROOT/drive.err"
+code=$?
+set -e
+checks="$(
+  node --input-type=module - "$EVIDENCE/fs-sensitive.out" <<'JS'
+import { readFileSync } from "node:fs";
+const report = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const analyzed = report.packages.find(
+  (item) =>
+    item.status === "analyzed" &&
+    item.report.package.name === "capdelta-fixture-fs-read-existing",
+);
+const sensitive = (analyzed?.report.findings ?? []).filter(
+  (finding) =>
+    finding.change === "added" &&
+    finding.severity === "CRITICAL" &&
+    finding.capability.kind === "FS_SENSITIVE" &&
+    finding.suppression === undefined,
+);
+const highest = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"].find(
+  (severity) => report.summary.gateSeverity[severity] > 0,
+);
+process.stdout.write(
+  `${highest ?? "NONE"} ${analyzed === undefined ? "no" : "yes"} ${String(sensitive.length)}\n`,
+);
+JS
+)"
+read -r max_severity package_analyzed sensitive_count <<<"$checks"
+printf 'fs-sensitive-drive: max severity %s\n' "$max_severity"
+printf 'fs-sensitive-drive: exit %s\n' "$code"
+failed=0
+if [ "$max_severity" != "CRITICAL" ]; then
+  printf 'fs-sensitive-drive: FAILED: max severity is CRITICAL (got %s)\n' "$max_severity" >&2
+  failed=1
+fi
+if [ "$package_analyzed" != "yes" ]; then
+  printf 'fs-sensitive-drive: FAILED: fs-read-existing package status is analyzed (got %s)\n' "$package_analyzed" >&2
+  failed=1
+fi
+if [ "$sensitive_count" != "1" ]; then
+  printf 'fs-sensitive-drive: FAILED: one unsuppressed added CRITICAL FS_SENSITIVE finding (got %s)\n' "$sensitive_count" >&2
+  failed=1
+fi
+if [ "$code" != "1" ]; then
+  printf 'fs-sensitive-drive: FAILED: CLI exit is 1 (got %s)\n' "$code" >&2
+  failed=1
+fi
+if [ "$failed" -ne 0 ]; then
+  printf 'fs-sensitive-drive: evidence %s\n' "$EVIDENCE" >&2
+  exit 1
+fi
+printf 'fs-sensitive-drive: ok; evidence %s\n' "$EVIDENCE"

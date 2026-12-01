@@ -15,6 +15,8 @@ import {
   diffCapabilities,
   diffManifestCapabilities,
 } from "./capability-differ.js";
+import type { CapabilityAnalysisRun } from "./capability-analysis-pipeline.js";
+import { buildRunReport } from "./report-builder.js";
 
 const SUBJECT: PackageSubject = {
   ecosystem: "npm",
@@ -382,6 +384,89 @@ describe("signal contract validation", () => {
     expect(() => diffCapabilities(null, invalid)).toThrow(
       CapabilityDifferContractError,
     );
+  });
+});
+
+describe("sensitive-read fallback severity (ADR-0050)", () => {
+  function sensitiveRead(line: number): Capability {
+    return {
+      kind: "FS_SENSITIVE",
+      location: { kind: "runtime" },
+      evidence: [{ file: "index.js", line, snippet: "readFileSync(" }],
+    };
+  }
+
+  function runFor(diff: ReturnType<typeof diffCapabilities>) {
+    const run: CapabilityAnalysisRun = {
+      firstRun: false,
+      summary: { changed: 1, analyzed: 1, unavailable: 0, skipped: 0 },
+      packages: [
+        {
+          status: "analyzed",
+          changedPackage: {
+            name: "fixture",
+            oldVersion: "1.0.0",
+            newVersion: "2.0.0",
+            oldIntegrity: "sha512-old",
+            newIntegrity: "sha512-new",
+            oldResolvedUrl:
+              "https://registry.npmjs.org/fixture/-/fixture-1.0.0.tgz",
+            resolvedUrl:
+              "https://registry.npmjs.org/fixture/-/fixture-2.0.0.tgz",
+          },
+          diff,
+          issues: [],
+          baselineFailures: [],
+        },
+      ],
+      lockfileFindings: [],
+      skipped: [],
+    };
+    return buildRunReport(run);
+  }
+
+  it("makes a lone sensitive-read gain CRITICAL and gates once", () => {
+    const diff = diffCapabilities(
+      set("1.0.0", []),
+      set("2.0.0", [sensitiveRead(3)]),
+    );
+
+    expect(diff.shapes ?? []).toEqual([]);
+    expect(
+      diff.findings.map((finding) => [
+        finding.capability.kind,
+        finding.severity,
+      ]),
+    ).toEqual([["FS_SENSITIVE", "CRITICAL"]]);
+    expect(runFor(diff).summary.gateSeverity).toEqual({
+      CRITICAL: 1,
+      HIGH: 0,
+      MEDIUM: 0,
+      LOW: 0,
+      INFO: 0,
+    });
+  });
+
+  it("keeps a sensitive read that already exists on the old side quiet", () => {
+    const diff = diffCapabilities(
+      set("1.0.0", [sensitiveRead(3)]),
+      set("2.0.0", [
+        sensitiveRead(4),
+        {
+          kind: "FS_READ",
+          location: { kind: "runtime" },
+          evidence: EVIDENCE,
+        },
+      ]),
+    );
+
+    expect(
+      diff.findings.map((finding) => [
+        finding.capability.kind,
+        finding.severity,
+      ]),
+    ).toEqual([["FS_READ", "LOW"]]);
+    expect(runFor(diff).summary.gateSeverity.CRITICAL).toBe(0);
   });
 });
 

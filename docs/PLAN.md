@@ -127,7 +127,8 @@ Report **additions only** by default (`--full-inventory` opt-in); newly added pa
 
 | Finding | Severity |
 |---|---|
-| `NET`, `PROCESS`, or `FS_SENSITIVE` added | HIGH |
+| `NET` or `PROCESS` added | HIGH |
+| `FS_SENSITIVE` added (ADR-0050) | CRITICAL |
 | New external domain in literals | HIGH |
 | Integrity changed, version identical | HIGH |
 | `ENV` or `FS_WRITE` added | MEDIUM |

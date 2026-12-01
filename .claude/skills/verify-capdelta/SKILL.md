@@ -103,6 +103,18 @@ rows, and exits 1 on any difference or 2 when a recording is missing.
 An intended output change shows up as a difference. Explain it in the PR instead
 of recording the base again to make it match.
 
+## Sensitive-read gate
+
+`bin/fs-sensitive-drive` runs the real CLI on the `fs-read-existing`
+reconstruction lockfiles with default inputs. It prints the max severity and
+the exit code, and exits 1 unless the result is CRITICAL with a failed gate. A
+preload serves the two fixture tarball URLs because they are not published; the
+lockfile differ, pipeline, report and gate are the CLI's.
+
+```sh
+.claude/skills/verify-capdelta/bin/fs-sensitive-drive
+```
+
 ## Intelligence lookup
 
 `bin/intel-drive` starts a real `capdelta-platform serve`, seeds one finding, and runs
@@ -175,6 +187,8 @@ All helpers are executable `bash` with `set -eu`:
 - `bin/scenario` creates a scratch git repo with a package bump.
 - `bin/drive` runs the CLI in a scenario repo and records evidence.
 - `bin/replay` records and compares two builds over the fixed drive set.
+- `bin/fs-sensitive-drive` drives the sensitive-read reconstruction through the
+  default gate.
 - `bin/intel-drive` drives the CLI against a real platform service.
 - `bin/action-drive` runs the bundled Action against a local GitHub stand-in and
   a real platform service.

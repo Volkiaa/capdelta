@@ -46,7 +46,7 @@
   },
   {
     "name": "runtime-process",
-    "row": "NET, PROCESS, or FS_SENSITIVE added",
+    "row": "NET or PROCESS added",
     "severity": "HIGH",
     "mode": "package",
     "packageName": "golden-runtime-process",

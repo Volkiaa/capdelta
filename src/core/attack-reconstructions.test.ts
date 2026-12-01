@@ -1175,7 +1175,7 @@ describe("synthetic sensitive read over an existing FS_READ capability", () => {
     if (sensitiveFinding === undefined) {
       throw new Error("FS_SENSITIVE finding is missing");
     }
-    expect(sensitiveFinding.severity).toBe("HIGH");
+    expect(sensitiveFinding.severity).toBe("CRITICAL");
     expect(sensitiveFinding.change).toBe("added");
     expect(sensitiveFinding.capability.kind).toBe("FS_SENSITIVE");
     const snippets = sensitiveFinding.capability.evidence.map(
@@ -1190,10 +1190,17 @@ describe("synthetic sensitive read over an existing FS_READ capability", () => {
     expectSourceEvidence(sensitiveFinding.capability.evidence);
     expectJsEvidence(sensitiveFinding.capability.evidence);
 
-    expect(gateAtHighOrAbove(result.report)).toBeGreaterThanOrEqual(1);
-    expect(evaluateSeverityGate(result.report, "HIGH")).toMatchObject({
+    expect(result.report.summary.gateSeverity).toEqual({
+      CRITICAL: 1,
+      HIGH: 0,
+      MEDIUM: 0,
+      LOW: 0,
+      INFO: 0,
+    });
+    expect(evaluateSeverityGate(result.report, "CRITICAL")).toMatchObject({
       fail: true,
       exitCode: 1,
+      highest: "CRITICAL",
     });
   });
 

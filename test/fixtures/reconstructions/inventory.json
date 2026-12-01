@@ -277,7 +277,7 @@
       ],
       "kept": "The old version reads a project-local config.json with fs.readFileSync. The new version keeps that read and adds reads of ~/.npmrc and ~/.ssh/id_rsa built from os.homedir(). The control adds a harmless project-local read.",
       "omitted": "Every real file read: no file is opened and no credential is used. The entry function is never called.",
-      "expected": "The unchanged FS_READ capability produces no finding, while the two credential reads add an FS_SENSITIVE capability at HIGH and the default HIGH gate fails. The control adds only another FS_READ and passes.",
+      "expected": "The unchanged FS_READ capability produces no finding, while the two credential reads add an FS_SENSITIVE capability at CRITICAL and the default CRITICAL gate fails. The control adds only another FS_READ and passes.",
       "scenarios": {
         "attack": {
           "base": ["fs-read-existing-1.0.0"],
