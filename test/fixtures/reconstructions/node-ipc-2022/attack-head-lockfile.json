@@ -1,0 +1,17 @@
+{
+  "name": "reconstruction-project",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "reconstruction-project",
+      "version": "1.0.0"
+    },
+    "node_modules/node-ipc": {
+      "version": "10.1.1",
+      "resolved": "https://registry.npmjs.org/node-ipc/-/node-ipc-10.1.1.tgz",
+      "integrity": "sha512-auUZ0it/990RZ6Tx17e1U3qxIlUGqTmu1qCmLvzQB23TVR7uAqu+Ho+A9vhxif0R1J7ol2GEEsIBHOy01gMjhg=="
+    }
+  }
+}

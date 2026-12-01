@@ -1,0 +1,17 @@
+{
+  "name": "reconstruction-project",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "reconstruction-project",
+      "version": "1.0.0"
+    },
+    "node_modules/xrpl": {
+      "version": "4.2.0",
+      "resolved": "https://registry.npmjs.org/xrpl/-/xrpl-4.2.0.tgz",
+      "integrity": "sha512-jQVRxRXs8z+vtvCmXNT3yuX01A3qjAWQkSCSKawCjYbxa9oTRcK9+/95UATVTBaFxbLjsPzu5+xzD7CiQ+/nnw=="
+    }
+  }
+}

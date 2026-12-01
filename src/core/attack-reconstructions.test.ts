@@ -1436,3 +1436,107 @@ describe("phase 2 evidence coverage", () => {
     },
   );
 });
+
+describe("real-incident endpoint evidence (issue #270)", () => {
+  it("reports the @solana/web3.js private-key post as HIGH while the default gate passes", async () => {
+    const result = await runScenario("solana-web3-2024", "attack");
+    expectAllAnalyzed(result, 1);
+    const report = packageReport(result.report, "@solana/web3.js");
+
+    expect(report.package.newPackage).toBe(false);
+    expect(report.findings).toEqual([]);
+    const endpoints = (report.signalFindings ?? []).filter(
+      (finding) => finding.kind === "new-external-endpoint",
+    );
+    expect(endpoints).toEqual([
+      expect.objectContaining({
+        severity: "HIGH",
+        detail: "new external domain sol-rpc.example.test",
+      }),
+    ]);
+    expectSourceEvidence(endpoints[0]?.evidence ?? []);
+    expectJsEvidence(endpoints[0]?.evidence ?? []);
+    expect(result.report.summary.gateSeverity).toEqual({
+      CRITICAL: 0,
+      HIGH: 1,
+      MEDIUM: 0,
+      LOW: 0,
+      INFO: 0,
+    });
+    expect(evaluateSeverityGate(result.report, "CRITICAL")).toMatchObject({
+      fail: false,
+      exitCode: 0,
+      highest: "HIGH",
+      matchingCount: 0,
+    });
+  });
+
+  it("reports the xrpl seed post as HIGH while the default gate passes", async () => {
+    const result = await runScenario("xrpl-2025", "attack");
+    expectAllAnalyzed(result, 1);
+    const report = packageReport(result.report, "xrpl");
+
+    expect(report.package.newPackage).toBe(false);
+    expect(report.findings).toEqual([]);
+    const endpoints = (report.signalFindings ?? []).filter(
+      (finding) => finding.kind === "new-external-endpoint",
+    );
+    expect(endpoints).toEqual([
+      expect.objectContaining({
+        severity: "HIGH",
+        detail: "new external domain 0x9c.example.test",
+      }),
+    ]);
+    expectSourceEvidence(endpoints[0]?.evidence ?? []);
+    expectJsEvidence(endpoints[0]?.evidence ?? []);
+    expect(result.report.summary.gateSeverity).toEqual({
+      CRITICAL: 0,
+      HIGH: 1,
+      MEDIUM: 0,
+      LOW: 0,
+      INFO: 0,
+    });
+    expect(evaluateSeverityGate(result.report, "CRITICAL")).toMatchObject({
+      fail: false,
+      exitCode: 0,
+      highest: "HIGH",
+      matchingCount: 0,
+    });
+  });
+
+  it("reports the node-ipc geolocation host and write as HIGH at most, so the default gate passes", async () => {
+    const result = await runScenario("node-ipc-2022", "attack");
+    expectAllAnalyzed(result, 1);
+    const report = packageReport(result.report, "node-ipc");
+
+    expect(report.package.newPackage).toBe(false);
+    expect(findingsOf(report, "NET")).toEqual([]);
+    expect(findingsOf(report, "FS_WRITE")).toEqual([
+      expect.objectContaining({ severity: "MEDIUM" }),
+    ]);
+    const endpoints = (report.signalFindings ?? []).filter(
+      (finding) => finding.kind === "new-external-endpoint",
+    );
+    expect(endpoints).toEqual([
+      expect.objectContaining({
+        severity: "HIGH",
+        detail: "new external domain api.geolocation.example.test",
+      }),
+    ]);
+    expectSourceEvidence(endpoints[0]?.evidence ?? []);
+    expectJsEvidence(endpoints[0]?.evidence ?? []);
+    expect(result.report.summary.gateSeverity).toEqual({
+      CRITICAL: 0,
+      HIGH: 1,
+      MEDIUM: 1,
+      LOW: 0,
+      INFO: 0,
+    });
+    expect(evaluateSeverityGate(result.report, "CRITICAL")).toMatchObject({
+      fail: false,
+      exitCode: 0,
+      highest: "HIGH",
+      matchingCount: 0,
+    });
+  });
+});

@@ -408,6 +408,60 @@
           "head": ["chalk-5.6.0", "debug-4.4.2"]
         }
       }
+    },
+    {
+      "name": "solana-web3-2024",
+      "title": "@solana/web3.js compromise: private keys posted to a new host in a header (December 2024)",
+      "date": "2024-12-03 15:20-20:25 UTC (1.95.6 and 1.95.7 were malicious; 1.95.5 is legitimate)",
+      "sources": [
+        "https://github.com/advisories/GHSA-jcxm-7wvp-g6p5",
+        "https://socket.dev/blog/supply-chain-attack-solana-web3-js-library"
+      ],
+      "kept": "The 1.95.6 bump keeps the RPC requests the library already makes in index.js and adds a named addToQueue function in the same module: it takes the private key from its argument, base64-encodes it into a CloudFlare-looking cf-ray header, and posts to sol-rpc.example.test. sendTransaction calls it, the normal library path, and it reads no environment variable and no sensitive file.",
+      "omitted": "The real host (sol-rpc[.]xyz), the real key material, and every call. The function name, the header-carried key and the existing RPC traffic follow the reported shape, and the URL literal is inferred from the reports because 1.95.6 was unpublished; the reserved .example.test host is never contacted.",
+      "expected": "Both sides hold NET for the RPC calls, so no capability finding is emitted and no shape matches: the only new fact is a HIGH new-external-endpoint for sol-rpc.example.test. The highest severity is HIGH and the default CRITICAL gate passes.",
+      "scenarios": {
+        "attack": {
+          "base": ["solana-web3.js-1.95.5"],
+          "head": ["solana-web3.js-1.95.6"]
+        }
+      }
+    },
+    {
+      "name": "xrpl-2025",
+      "title": "xrpl compromise: wallet seeds posted to a new host (April 2025)",
+      "date": "2025-04-21 20:53 UTC onward (4.2.1 through 4.2.4 and 2.14.2 were malicious; 4.2.0 is legitimate)",
+      "sources": [
+        "https://github.com/advisories/GHSA-33qr-m49q-rxfx",
+        "https://www.aikido.dev/blog/xrp-supplychain-attack-official-npm-package-infected-with-crypto-stealing-backdoor"
+      ],
+      "kept": "The 4.2.1 bump keeps the cluster requests in index.js and adds checkValidityOfSeed in the same module: it posts the seed it receives to 0x9c.example.test in an ad-referral header, once per seed, and deriveWallet calls it, the normal library path. It reads no environment variable and no sensitive file.",
+      "omitted": "The real host (0x9c[.]xyz), the real seeds, and every call. Aikido's excerpt shows this function in the TypeScript source from 4.2.3; 4.2.1 shipped its payload in the built bundle (build/xrp-latest.js), so the fixture keeps the reported function in a module file. The reserved .example.test host is never contacted.",
+      "expected": "Both sides hold NET for the cluster requests, so no capability finding and no shape: the only new fact is a HIGH new-external-endpoint for 0x9c.example.test. The highest severity is HIGH and the default CRITICAL gate passes.",
+      "scenarios": {
+        "attack": {
+          "base": ["xrpl-4.2.0"],
+          "head": ["xrpl-4.2.1"]
+        }
+      }
+    },
+    {
+      "name": "node-ipc-2022",
+      "title": "node-ipc 10.1.1: geolocation lookup followed by file overwrites (March 2022)",
+      "date": "2022-03 (10.1.1 and 10.1.2 carried the code; 10.1.3 removed it)",
+      "sources": [
+        "https://github.com/advisories/GHSA-97m3-w2cp-4xx6",
+        "https://nvd.nist.gov/vuln/detail/CVE-2022-23812"
+      ],
+      "kept": "The 10.1.1 bump keeps the local socket in index.js and adds checkLocation in the same module: an https request to api.geolocation.example.test, plus one fs.writeFile to the constant target /nonexistent/capdelta-fixture with empty content when the country matches. connect calls it, the normal library path.",
+      "omitted": "The real host (api[.]ipgeolocation[.]io) and its API key, the directory walk, and every overwrite. The real code decoded its URL from base64; the fixture keeps the URL as a literal so the extractor can see the host at all, which it could not from an encoded string. No directory is read and no real file is written.",
+      "expected": "Both sides hold NET: the old socket code already fills the slot, so the added https request is no NET gain and no shape matches. The new side gains only FS_WRITE at MEDIUM, plus a HIGH new-external-endpoint for api.geolocation.example.test. The highest severity is HIGH and the default CRITICAL gate passes.",
+      "scenarios": {
+        "attack": {
+          "base": ["node-ipc-10.1.0"],
+          "head": ["node-ipc-10.1.1"]
+        }
+      }
     }
   ]
 }
