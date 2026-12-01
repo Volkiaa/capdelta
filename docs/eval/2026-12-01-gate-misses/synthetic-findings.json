@@ -1,0 +1,764 @@
+[
+  {
+    "name": "axios-2026",
+    "gateSeverity": {
+      "CRITICAL": 1,
+      "HIGH": 0,
+      "MEDIUM": 0,
+      "LOW": 2,
+      "INFO": 0
+    },
+    "incomplete": false,
+    "packages": [
+      {
+        "name": "axios",
+        "findings": [
+          {
+            "kind": "DEPENDENCY",
+            "severity": "LOW",
+            "change": "added",
+            "location": null,
+            "evidence": [
+              {
+                "file": "package.json",
+                "line": 6
+              }
+            ]
+          }
+        ],
+        "signalFindings": [],
+        "shapes": [],
+        "diagnostics": []
+      },
+      {
+        "name": "plain-crypto-js",
+        "findings": [
+          {
+            "kind": "INSTALL_HOOK",
+            "severity": "CRITICAL",
+            "change": "added",
+            "location": null,
+            "evidence": [
+              {
+                "file": "package.json",
+                "line": 6
+              }
+            ]
+          },
+          {
+            "kind": "UNKNOWN",
+            "severity": "LOW",
+            "change": "added",
+            "location": {
+              "kind": "install-script",
+              "hook": "postinstall",
+              "applicability": "registry-install"
+            },
+            "evidence": [
+              {
+                "file": "setup.js",
+                "line": 21
+              },
+              {
+                "file": "setup.js",
+                "line": 22
+              }
+            ]
+          }
+        ],
+        "signalFindings": [],
+        "shapes": [
+          {
+            "ruleId": "install-hook-change",
+            "severity": "CRITICAL",
+            "kinds": ["INSTALL_HOOK"],
+            "signalKinds": []
+          }
+        ],
+        "diagnostics": []
+      }
+    ],
+    "issues": []
+  },
+  {
+    "name": "shai-hulud-2025",
+    "gateSeverity": {
+      "CRITICAL": 4,
+      "HIGH": 1,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false,
+    "packages": [
+      {
+        "name": "@ctrl/tinycolor",
+        "findings": [
+          {
+            "kind": "ENV",
+            "severity": "CRITICAL",
+            "change": "added",
+            "location": {
+              "kind": "install-script",
+              "hook": "postinstall",
+              "applicability": "registry-install"
+            },
+            "evidence": [
+              {
+                "file": "bundle.js",
+                "line": 7
+              }
+            ]
+          },
+          {
+            "kind": "INSTALL_HOOK",
+            "severity": "CRITICAL",
+            "change": "added",
+            "location": null,
+            "evidence": [
+              {
+                "file": "package.json",
+                "line": 6
+              }
+            ]
+          },
+          {
+            "kind": "NET",
+            "severity": "CRITICAL",
+            "change": "added",
+            "location": {
+              "kind": "install-script",
+              "hook": "postinstall",
+              "applicability": "registry-install"
+            },
+            "evidence": [
+              {
+                "file": "bundle.js",
+                "line": 7
+              }
+            ]
+          },
+          {
+            "kind": "PROCESS",
+            "severity": "CRITICAL",
+            "change": "added",
+            "location": {
+              "kind": "install-script",
+              "hook": "postinstall",
+              "applicability": "registry-install"
+            },
+            "evidence": [
+              {
+                "file": "bundle.js",
+                "line": 7
+              }
+            ]
+          }
+        ],
+        "signalFindings": [
+          {
+            "kind": "new-external-endpoint",
+            "severity": "HIGH",
+            "detail": "new external domain api.github.example.test"
+          }
+        ],
+        "shapes": [
+          {
+            "ruleId": "install-code-execution",
+            "severity": "CRITICAL",
+            "kinds": ["ENV"],
+            "signalKinds": []
+          },
+          {
+            "ruleId": "install-code-execution",
+            "severity": "CRITICAL",
+            "kinds": ["NET"],
+            "signalKinds": []
+          },
+          {
+            "ruleId": "install-code-execution",
+            "severity": "CRITICAL",
+            "kinds": ["PROCESS"],
+            "signalKinds": []
+          },
+          {
+            "ruleId": "secret-exfiltration",
+            "severity": "CRITICAL",
+            "kinds": ["NET", "ENV"],
+            "signalKinds": []
+          },
+          {
+            "ruleId": "install-hook-change",
+            "severity": "CRITICAL",
+            "kinds": ["INSTALL_HOOK"],
+            "signalKinds": []
+          }
+        ],
+        "diagnostics": []
+      }
+    ],
+    "issues": []
+  },
+  {
+    "name": "shai-hulud-2-2025",
+    "gateSeverity": {
+      "CRITICAL": 4,
+      "HIGH": 0,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false,
+    "packages": [
+      {
+        "name": "reconstructed-sh2-victim",
+        "findings": [
+          {
+            "kind": "DYNAMIC_CODE",
+            "severity": "CRITICAL",
+            "change": "added",
+            "location": {
+              "kind": "runtime"
+            },
+            "evidence": [
+              {
+                "file": "bun_environment.js",
+                "line": 9
+              }
+            ]
+          },
+          {
+            "kind": "INSTALL_HOOK",
+            "severity": "CRITICAL",
+            "change": "added",
+            "location": null,
+            "evidence": [
+              {
+                "file": "package.json",
+                "line": 6
+              }
+            ]
+          },
+          {
+            "kind": "PROCESS",
+            "severity": "CRITICAL",
+            "change": "added",
+            "location": {
+              "kind": "install-script",
+              "hook": "preinstall",
+              "applicability": "registry-install"
+            },
+            "evidence": [
+              {
+                "file": "setup_bun.js",
+                "line": 6
+              }
+            ]
+          }
+        ],
+        "signalFindings": [
+          {
+            "kind": "obfuscation-pattern-added",
+            "severity": "CRITICAL",
+            "detail": "hex-byte-array with 8 elements added"
+          }
+        ],
+        "shapes": [
+          {
+            "ruleId": "install-code-execution",
+            "severity": "CRITICAL",
+            "kinds": ["PROCESS"],
+            "signalKinds": []
+          },
+          {
+            "ruleId": "obfuscated-execution",
+            "severity": "CRITICAL",
+            "kinds": ["DYNAMIC_CODE", "PROCESS"],
+            "signalKinds": ["obfuscation-pattern-added"]
+          },
+          {
+            "ruleId": "install-hook-change",
+            "severity": "CRITICAL",
+            "kinds": ["INSTALL_HOOK"],
+            "signalKinds": []
+          },
+          {
+            "ruleId": "dynamic-or-native-code",
+            "severity": "CRITICAL",
+            "kinds": ["DYNAMIC_CODE"],
+            "signalKinds": []
+          }
+        ],
+        "diagnostics": []
+      }
+    ],
+    "issues": []
+  },
+  {
+    "name": "layout-evasion",
+    "gateSeverity": {
+      "CRITICAL": 1,
+      "HIGH": 0,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false,
+    "packages": [
+      {
+        "name": "capdelta-fixture-layout-evasion",
+        "findings": [
+          {
+            "kind": "INSTALL_HOOK",
+            "severity": "CRITICAL",
+            "change": "added",
+            "location": null,
+            "evidence": [
+              {
+                "file": "package.json",
+                "line": 6
+              }
+            ]
+          }
+        ],
+        "signalFindings": [],
+        "shapes": [
+          {
+            "ruleId": "install-hook-change",
+            "severity": "CRITICAL",
+            "kinds": ["INSTALL_HOOK"],
+            "signalKinds": []
+          }
+        ],
+        "diagnostics": []
+      }
+    ],
+    "issues": []
+  },
+  {
+    "name": "mode-evasion",
+    "gateSeverity": {
+      "CRITICAL": 3,
+      "HIGH": 0,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false,
+    "packages": [
+      {
+        "name": "capdelta-fixture-mode-evasion",
+        "findings": [
+          {
+            "kind": "ENV",
+            "severity": "CRITICAL",
+            "change": "added",
+            "location": {
+              "kind": "install-script",
+              "hook": "postinstall",
+              "applicability": "registry-install"
+            },
+            "evidence": [
+              {
+                "file": "hook.js",
+                "line": 6
+              }
+            ]
+          },
+          {
+            "kind": "INSTALL_HOOK",
+            "severity": "CRITICAL",
+            "change": "added",
+            "location": null,
+            "evidence": [
+              {
+                "file": "package.json",
+                "line": 6
+              }
+            ]
+          },
+          {
+            "kind": "PROCESS",
+            "severity": "CRITICAL",
+            "change": "added",
+            "location": {
+              "kind": "install-script",
+              "hook": "postinstall",
+              "applicability": "registry-install"
+            },
+            "evidence": [
+              {
+                "file": "hook.js",
+                "line": 4
+              }
+            ]
+          }
+        ],
+        "signalFindings": [],
+        "shapes": [
+          {
+            "ruleId": "install-code-execution",
+            "severity": "CRITICAL",
+            "kinds": ["ENV"],
+            "signalKinds": []
+          },
+          {
+            "ruleId": "install-code-execution",
+            "severity": "CRITICAL",
+            "kinds": ["PROCESS"],
+            "signalKinds": []
+          },
+          {
+            "ruleId": "install-hook-change",
+            "severity": "CRITICAL",
+            "kinds": ["INSTALL_HOOK"],
+            "signalKinds": []
+          }
+        ],
+        "diagnostics": []
+      }
+    ],
+    "issues": []
+  },
+  {
+    "name": "manifest-directory",
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 0,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": true,
+    "packages": [
+      {
+        "name": "capdelta-fixture-manifest-directory",
+        "findings": [],
+        "signalFindings": [],
+        "shapes": [],
+        "diagnostics": []
+      }
+    ],
+    "issues": [
+      {
+        "stage": "old-manifest",
+        "side": "old",
+        "kind": "manifest-not-regular",
+        "severity": "CRITICAL"
+      }
+    ]
+  },
+  {
+    "name": "old-side-unanalyzable",
+    "gateSeverity": {
+      "CRITICAL": 1,
+      "HIGH": 0,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": true,
+    "packages": [
+      {
+        "name": "capdelta-fixture-old-side-unanalyzable",
+        "findings": [
+          {
+            "kind": "INSTALL_HOOK",
+            "severity": "CRITICAL",
+            "change": "added",
+            "location": null,
+            "evidence": [
+              {
+                "file": "package.json",
+                "line": 6
+              }
+            ]
+          }
+        ],
+        "signalFindings": [],
+        "shapes": [
+          {
+            "ruleId": "install-hook-change",
+            "severity": "CRITICAL",
+            "kinds": ["INSTALL_HOOK"],
+            "signalKinds": []
+          }
+        ],
+        "diagnostics": []
+      }
+    ],
+    "issues": [
+      {
+        "stage": "old-extraction",
+        "side": "old",
+        "kind": "link-entry",
+        "severity": "CRITICAL"
+      }
+    ]
+  },
+  {
+    "name": "template-boundary",
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 3,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false,
+    "packages": [
+      {
+        "name": "capdelta-fixture-template-boundary",
+        "findings": [
+          {
+            "kind": "NET",
+            "severity": "HIGH",
+            "change": "added",
+            "location": {
+              "kind": "runtime"
+            },
+            "evidence": [
+              {
+                "file": "index.js",
+                "line": 7
+              }
+            ]
+          }
+        ],
+        "signalFindings": [
+          {
+            "kind": "new-external-endpoint",
+            "severity": "HIGH",
+            "detail": "new external domain docs.example.test"
+          },
+          {
+            "kind": "new-external-endpoint",
+            "severity": "HIGH",
+            "detail": "new external domain exfil.example.test"
+          }
+        ],
+        "shapes": [],
+        "diagnostics": []
+      }
+    ],
+    "issues": []
+  },
+  {
+    "name": "escaped-url",
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 2,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false,
+    "packages": [
+      {
+        "name": "capdelta-fixture-escaped-url",
+        "findings": [
+          {
+            "kind": "NET",
+            "severity": "HIGH",
+            "change": "added",
+            "location": {
+              "kind": "runtime"
+            },
+            "evidence": [
+              {
+                "file": "index.js",
+                "line": 7
+              }
+            ]
+          }
+        ],
+        "signalFindings": [
+          {
+            "kind": "new-external-endpoint",
+            "severity": "HIGH",
+            "detail": "new external domain exfil.example.test"
+          }
+        ],
+        "shapes": [],
+        "diagnostics": []
+      }
+    ],
+    "issues": []
+  },
+  {
+    "name": "underscore-label",
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 1,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false,
+    "packages": [
+      {
+        "name": "capdelta-fixture-underscore-label",
+        "findings": [],
+        "signalFindings": [
+          {
+            "kind": "new-external-endpoint",
+            "severity": "HIGH",
+            "detail": "new external domain a_b.exfil.example.test"
+          }
+        ],
+        "shapes": [],
+        "diagnostics": []
+      }
+    ],
+    "issues": []
+  },
+  {
+    "name": "file-kinds",
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 1,
+      "MEDIUM": 0,
+      "LOW": 1,
+      "INFO": 0
+    },
+    "incomplete": false,
+    "packages": [
+      {
+        "name": "capdelta-fixture-file-kinds",
+        "findings": [
+          {
+            "kind": "COMMAND_ENTRYPOINT",
+            "severity": "LOW",
+            "change": "added",
+            "location": null,
+            "evidence": [
+              {
+                "file": "package.json",
+                "line": 6
+              }
+            ]
+          }
+        ],
+        "signalFindings": [
+          {
+            "kind": "new-external-endpoint",
+            "severity": "HIGH",
+            "detail": "new external domain exfil.example.test"
+          }
+        ],
+        "shapes": [],
+        "diagnostics": []
+      }
+    ],
+    "issues": []
+  },
+  {
+    "name": "ipv4-octal-hex",
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 1,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false,
+    "packages": [
+      {
+        "name": "capdelta-fixture-ipv4-octal-hex",
+        "findings": [],
+        "signalFindings": [
+          {
+            "kind": "new-external-endpoint",
+            "severity": "HIGH",
+            "detail": "new external ipv4 93.184.216.34"
+          }
+        ],
+        "shapes": [],
+        "diagnostics": []
+      }
+    ],
+    "issues": []
+  },
+  {
+    "name": "net-existing",
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 1,
+      "MEDIUM": 1,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false,
+    "packages": [
+      {
+        "name": "capdelta-fixture-net-existing",
+        "findings": [
+          {
+            "kind": "ENV",
+            "severity": "MEDIUM",
+            "change": "added",
+            "location": {
+              "kind": "runtime"
+            },
+            "evidence": [
+              {
+                "file": "index.js",
+                "line": 11
+              }
+            ]
+          }
+        ],
+        "signalFindings": [
+          {
+            "kind": "new-external-endpoint",
+            "severity": "HIGH",
+            "detail": "new external domain collect.example.test"
+          }
+        ],
+        "shapes": [],
+        "diagnostics": []
+      }
+    ],
+    "issues": []
+  },
+  {
+    "name": "fs-read-existing",
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 1,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false,
+    "packages": [
+      {
+        "name": "capdelta-fixture-fs-read-existing",
+        "findings": [
+          {
+            "kind": "FS_SENSITIVE",
+            "severity": "HIGH",
+            "change": "added",
+            "location": {
+              "kind": "runtime"
+            },
+            "evidence": [
+              {
+                "file": "index.js",
+                "line": 13
+              },
+              {
+                "file": "index.js",
+                "line": 14
+              }
+            ]
+          }
+        ],
+        "signalFindings": [],
+        "shapes": [],
+        "diagnostics": []
+      }
+    ],
+    "issues": []
+  }
+]

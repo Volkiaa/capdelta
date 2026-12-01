@@ -1051,3 +1051,41 @@ Verification and tooling after phase 3, then the gaps they exposed.
   worktree needs `npm run build` before `m5-measure` (the parser worker lives in
   `dist/`). `codex-review` writes progress lines first, so wait for `VERDICT`, not
   for a non-empty file.
+
+## 2026-12-01 — Default-gate miss diagnosis
+
+Diagnosis and proposal only; no detection, severity or script change is in the
+tree. ADR-0049 is `Proposed` and picks nothing.
+
+### 1. Completed
+
+- Re-ran the 2026-10-24 evaluation on `50d8caf` with the 222 benign pairs
+  unchanged and the 14 synthetic overrides recomputed on current code
+  (`docs/eval/2026-12-01-gate-misses/`). Baseline reproduces the record exactly:
+  2 of 222 benign pairs fail the CRITICAL gate, 6 of 14 synthetic attacks fail
+  it, and the same 8 attacks pass (`manifest-directory` at NONE, seven at HIGH).
+- Identified the blocking rule for each miss with file:line: the endpoint signal
+  at HIGH (`src/core/signal-differ.ts:254`), the capability-layer slot model that
+  cannot see a destination change (`src/core/capability-differ.ts:346-386`), the
+  exfiltration shape requiring both halves to be gains
+  (`src/core/capability-differ.ts:442`), the `FS_SENSITIVE` HIGH fallback
+  (`:400-403`), and baseline failures never gating
+  (`src/core/report-builder.ts:101-104`, ADR-023 §3).
+- Measured five candidates alone, each over the 222 benign pairs and the 14
+  attacks, then reverted: endpoint at CRITICAL (+6 attacks, 0 new benign), the
+  exfiltration shape over a pre-existing NET (+1, 0), `FS_SENSITIVE` at CRITICAL
+  (+1, 0), baseline failures gating (+1, 0), and defaulting to `--fail-on HIGH`
+  (+7, 0). No candidate lowered or narrowed a finding; every reconstruction
+  `gateSeverity` either stayed or rose.
+- Listed four contradictions between docs and code under ADR-0049
+  "Contradictions found", unresolved.
+
+### 2. Resume points
+
+- A, C, D and E are Tier 3 under CLAUDE.md (PLAN §4.4 rows, PLAN §4.5 default, or
+  a reversal of ADR-023); B is Tier 2. Each needs the maintainer's approval, the
+  45-pair held-out run, and a Codex review before anything lands.
+- The missing evidence for every candidate is a held-out _attack_ set and a
+  benign corpus that contains the shapes these attacks use. This corpus has no
+  benign pair that adds a host, gains `FS_SENSITIVE`, or has an old-side
+  extraction failure, so it prices none of those false positives.
