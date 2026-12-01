@@ -399,8 +399,9 @@ function fallbackSeverityFor(capability: Capability): FindingSeverity {
       return "INFO";
     case "NET":
     case "PROCESS":
-    case "FS_SENSITIVE":
       return "HIGH";
+    case "FS_SENSITIVE":
+      return "CRITICAL";
     case "ENV":
     case "FS_WRITE":
       return "MEDIUM";

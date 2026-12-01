@@ -384,7 +384,7 @@ describe("analyzeAgainstBaseline", () => {
     }
   });
 
-  it("shows the cumulative drift that every single step hides", async () => {
+  it("shows the cumulative drift a reviewed baseline catches", async () => {
     const work = await mkdtemp(join(tmpdir(), "capdelta-baseline-artifacts-"));
     try {
       const artifacts = new Map<string, BuiltArtifact>();
@@ -412,17 +412,15 @@ describe("analyzeAgainstBaseline", () => {
         stepwise.push(release.report);
       }
 
-      // Observed stepwise severities: an env read, a network call, then a
-      // sensitive file read. None of them alone reaches CRITICAL.
       expect(stepwise.map((report) => report.summary.gateSeverity)).toEqual([
         { CRITICAL: 0, HIGH: 0, MEDIUM: 1, LOW: 0, INFO: 0 },
         { CRITICAL: 0, HIGH: 2, MEDIUM: 0, LOW: 0, INFO: 0 },
-        { CRITICAL: 0, HIGH: 1, MEDIUM: 0, LOW: 1, INFO: 0 },
+        { CRITICAL: 1, HIGH: 0, MEDIUM: 0, LOW: 1, INFO: 0 },
       ]);
       expect(stepwise.map((report) => highest(report))).toEqual([
         "MEDIUM",
         "HIGH",
-        "HIGH",
+        "CRITICAL",
       ]);
 
       const cumulative = await analyzeAgainstBaseline(
