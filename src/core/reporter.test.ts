@@ -1111,6 +1111,152 @@ describe("run severity classification", () => {
     );
   });
 
+  it("prints a ready-to-paste exception snippet for an exceptable new-side failure", () => {
+    const run: CapabilityAnalysisRun = {
+      firstRun: false,
+      summary: { changed: 1, analyzed: 0, unavailable: 1, skipped: 0 },
+      packages: [
+        {
+          status: "unavailable",
+          changedPackage: changedPackage("oversized"),
+          failures: [
+            {
+              stage: "new-extraction",
+              failure: { kind: "file-count-limit", detail: "too many files" },
+            },
+          ],
+        },
+      ],
+      lockfileFindings: [],
+      skipped: [],
+    };
+    expect(renderTextRunReport(run)).toContain(
+      [
+        "Ready-to-paste .capdelta.yml exception:",
+        "unanalyzable:",
+        '  - package: "oversized"',
+        '    version: "2.0.0"',
+        '    integrity: "sha512-new"',
+        '    kind: "file-count-limit"',
+        '    justification: "<explain why this artifact was reviewed>"',
+      ].join("\n"),
+    );
+  });
+
+  it.each([
+    [
+      "a non-exceptable failure",
+      [
+        {
+          stage: "fetch" as const,
+          failure: {
+            side: "new" as const,
+            kind: "integrity-mismatch" as const,
+            detail: "downloaded bytes do not match lockfile sha512 integrity",
+            url: "https://registry.npmjs.org/oversized/new.tgz",
+          },
+        },
+      ],
+      undefined,
+    ],
+    [
+      "an old-side exceptable failure",
+      [
+        {
+          stage: "old-extraction" as const,
+          failure: {
+            kind: "file-count-limit" as const,
+            detail: "too many files",
+          },
+        },
+      ],
+      undefined,
+    ],
+    [
+      "an already reviewed exception",
+      [
+        {
+          stage: "new-extraction" as const,
+          failure: {
+            kind: "file-count-limit" as const,
+            detail: "too many files",
+          },
+        },
+      ],
+      { reason: "[version 2.0.0] reviewed oversized fixture" },
+    ],
+  ] as const)(
+    "prints no exception snippet for %s",
+    (_label, failures, exception) => {
+      const run: CapabilityAnalysisRun = {
+        firstRun: false,
+        summary: { changed: 1, analyzed: 0, unavailable: 1, skipped: 0 },
+        packages: [
+          {
+            status: "unavailable",
+            changedPackage: changedPackage("oversized"),
+            failures: [...failures],
+            ...(exception === undefined ? {} : { exception }),
+          },
+        ],
+        lockfileFindings: [],
+        skipped: [],
+      };
+      expect(renderTextRunReport(run)).not.toContain("Ready-to-paste");
+    },
+  );
+
+  it("reports the unanalyzed artifact integrity so an exception can bind to it", () => {
+    const run: CapabilityAnalysisRun = {
+      firstRun: false,
+      summary: { changed: 1, analyzed: 0, unavailable: 1, skipped: 0 },
+      packages: [
+        {
+          status: "unavailable",
+          changedPackage: changedPackage("oversized"),
+          failures: [
+            {
+              stage: "new-extraction",
+              failure: { kind: "file-count-limit", detail: "too many files" },
+            },
+          ],
+        },
+      ],
+      lockfileFindings: [],
+      skipped: [],
+    };
+    const report = JSON.parse(renderJsonRunReport(run)) as {
+      packages: { integrity?: string }[];
+    };
+    expect(report.packages[0]).toMatchObject({ integrity: "sha512-new" });
+  });
+
+  it("quotes a hostile package name inside the exception snippet", () => {
+    const attacker = 'bad"\n<script>';
+    const run: CapabilityAnalysisRun = {
+      firstRun: false,
+      summary: { changed: 1, analyzed: 0, unavailable: 1, skipped: 0 },
+      packages: [
+        {
+          status: "unavailable",
+          changedPackage: changedPackage(attacker),
+          failures: [
+            {
+              stage: "new-extraction",
+              failure: { kind: "file-count-limit", detail: "too many files" },
+            },
+          ],
+        },
+      ],
+      lockfileFindings: [],
+      skipped: [],
+    };
+    const line = renderTextRunReport(run)
+      .split("\n")
+      .find((candidate) => candidate.startsWith("  - package: "));
+    expect(line).toBe('  - package: "bad\\"\\n<script>"');
+  });
+
   it("bounds a reviewed exception reason like every other report value", () => {
     const run: CapabilityAnalysisRun = {
       firstRun: false,

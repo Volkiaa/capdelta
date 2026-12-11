@@ -26,10 +26,10 @@ follow [SECURITY.md](SECURITY.md).
 
 ## Development setup
 
-Node.js 20 or newer and npm are required:
+Node.js 22 or newer and npm are required:
 
 ```bash
-npm ci
+npm ci --ignore-scripts
 npm run build
 ```
 

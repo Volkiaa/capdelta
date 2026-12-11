@@ -426,3 +426,78 @@ describe("capdelta config unanalyzable exceptions (ADR-017)", () => {
     ).toThrow(CapdeltaConfigParseError);
   });
 });
+
+describe("capdelta config JSON document", () => {
+  const unanalyzableEntry = {
+    package: "big-native-pkg",
+    version: "2.3.4",
+    integrity: SRI_A,
+    kind: "expanded-size-limit",
+    justification: "reviewed upstream provenance",
+  };
+
+  it("parses the same sections as the YAML subset", () => {
+    const text = JSON.stringify({
+      allowlist: [
+        {
+          package: "fixture",
+          capability: "NET",
+          version: "2.0.0",
+          justification: "reviewed",
+        },
+      ],
+      unanalyzable: [unanalyzableEntry],
+    });
+    expect(parseCapdeltaConfig(text)).toEqual({
+      allowlist: [
+        {
+          package: "fixture",
+          capability: "NET",
+          version: "2.0.0",
+          justification: "reviewed",
+        },
+      ],
+      unanalyzable: [unanalyzableEntry],
+    });
+  });
+
+  it("rejects a key that is neither allowlist nor unanalyzable", () => {
+    expect(() =>
+      parseCapdeltaConfig(JSON.stringify({ allowlist: [], deny: [] })),
+    ).toThrow(/unknown top-level key "deny"/u);
+  });
+
+  it("rejects invalid JSON as a parse error", () => {
+    expect(() => parseCapdeltaConfig("{ allowlist: [] }")).toThrow(
+      CapdeltaConfigParseError,
+    );
+  });
+
+  it.each([
+    [
+      "an unknown entry field",
+      [{ package: "fixture", capability: "NET", justification: "a", bogus: 1 }],
+    ],
+    [
+      "a non-string field",
+      [{ package: "fixture", capability: "NET", justification: 7 }],
+    ],
+    ["an entry that is not an object", ["fixture"]],
+  ])("rejects %s", (_label, allowlist) => {
+    expect(() => parseCapdeltaConfig(JSON.stringify({ allowlist }))).toThrow(
+      CapdeltaConfigParseError,
+    );
+  });
+
+  it.each([
+    ["a duplicate entry", [unanalyzableEntry, unanalyzableEntry]],
+    [
+      "an integrity that is not canonical sha512",
+      [{ ...unanalyzableEntry, integrity: "garbage" }],
+    ],
+  ])("applies the shared contract validation for %s", (_label, entries) => {
+    expect(() =>
+      parseCapdeltaConfig(JSON.stringify({ unanalyzable: entries })),
+    ).toThrow(CapdeltaConfigContractError);
+  });
+});

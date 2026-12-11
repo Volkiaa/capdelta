@@ -16,9 +16,11 @@ import type {
   GitHubComment,
   GitHubCommentClient,
 } from "./action/action-comment-reporter.js";
-import type {
-  GitHubContentsClient,
-  GitHubContentsRequest,
+import {
+  GitHubContentsApiError,
+  retrieveCommitLockfile,
+  type GitHubContentsClient,
+  type GitHubContentsRequest,
 } from "./action/base-lockfile-retriever.js";
 import { isRecord } from "./core/guards.js";
 import { readRegularFile } from "./core/read-regular-file.js";
@@ -64,7 +66,7 @@ async function main(): Promise<void> {
           return response.data.sha;
         },
         contents: contentsClient(octokit),
-        readHeadLockfile,
+        readHeadLockfile: (path) => readHeadLockfile(octokit, context, path),
         analyze: analyzeLockfiles,
         uploadJson,
         uploadSarif: (contents, target) =>
@@ -162,7 +164,61 @@ function commentClient(octokit: Octokit): GitHubCommentClient {
   };
 }
 
-async function readHeadLockfile(path: string): Promise<string> {
+async function readHeadLockfile(
+  octokit: Octokit,
+  context: ActionContext,
+  path: string,
+): Promise<string> {
+  const head = headRepositoryParts(context);
+  let status: number | null;
+  try {
+    const result = await retrieveCommitLockfile(
+      {
+        owner: head.owner,
+        repo: head.repo,
+        path,
+        ref: context.headSha,
+        side: "head",
+      },
+      contentsClient(octokit),
+    );
+    if (result.status === "found") return result.text;
+    status = 404;
+  } catch (error: unknown) {
+    if (!(error instanceof GitHubContentsApiError)) throw error;
+    status = error.status;
+  }
+  // A fork PR's head commit lives in another repository, where the API may
+  // refuse a read whose checked-out tree the workflow already has.
+  if (
+    context.headRepository === context.baseRepository ||
+    (status !== 403 && status !== 404)
+  ) {
+    throw new Error(
+      `cannot read the head lockfile ${path} at ${context.headSha} of ${context.headRepository} (Contents API status ${String(status)})`,
+    );
+  }
+  return readHeadLockfileFromDisk(path);
+}
+
+function headRepositoryParts(context: ActionContext): {
+  owner: string;
+  repo: string;
+} {
+  const [owner, repo, ...rest] = context.headRepository.split("/");
+  if (
+    owner === undefined ||
+    owner.length === 0 ||
+    repo === undefined ||
+    repo.length === 0 ||
+    rest.length > 0
+  ) {
+    return { owner: context.owner, repo: context.repo };
+  }
+  return { owner, repo };
+}
+
+async function readHeadLockfileFromDisk(path: string): Promise<string> {
   const root = process.cwd();
   const file = resolve(root, ...path.split("/"));
   const fromRoot = relative(root, file);

@@ -13,6 +13,7 @@ import {
   ActionCommentContractError,
   COMMENT_MARKER,
   MAX_GUIDANCE_CHARS,
+  commentMarkerForLockfile,
   escapeMarkdownText,
   publishStickyComment,
   renderActionComment,
@@ -236,7 +237,8 @@ describe("renderActionComment", () => {
       artifactName: PAYLOAD,
     });
 
-    expect(body.match(/<!-- capdelta:/gu)).toHaveLength(1);
+    const markers = body.match(/<!-- capdelta:/gu) ?? [];
+    expect(markers).toHaveLength(1);
     expect(body.startsWith(`${COMMENT_MARKER}\n`)).toBe(true);
     expect(body).not.toContain("<script>");
     expect(body).not.toContain("javascript:");
@@ -873,6 +875,34 @@ describe("renderActionComment", () => {
       "a&#124;&#60;b&#62;&#92;u000a&#92;u200b",
     );
   });
+
+  it("scopes the heading and marker to a nested lockfile", () => {
+    const body = renderActionComment(adversarialReport(), {
+      lockfilePath: "packages/web/package-lock.json",
+    });
+    expect(body).toContain(
+      "## capdelta dependency review: packages&#47;web&#47;package&#45;lock&#46;json",
+    );
+    expect(body.split("\n")[0]).toMatch(
+      /^<!-- capdelta:capability-report:v2:packages-web-package-lock-json-[0-9a-f]{8} -->$/u,
+    );
+  });
+});
+
+describe("commentMarkerForLockfile", () => {
+  it("keeps the shared marker for the default lockfile", () => {
+    expect(commentMarkerForLockfile()).toBe(COMMENT_MARKER);
+    expect(commentMarkerForLockfile("package-lock.json")).toBe(COMMENT_MARKER);
+  });
+
+  it("gives two paths that sanitize alike distinct markers", () => {
+    const slash = commentMarkerForLockfile("packages/web/package-lock.json");
+    const dash = commentMarkerForLockfile("packages-web/package-lock.json");
+    expect(slash).toMatch(
+      /^<!-- capdelta:capability-report:v2:packages-web-package-lock-json-[0-9a-f]{8} -->$/u,
+    );
+    expect(dash).not.toBe(slash);
+  });
 });
 
 describe("publishStickyComment", () => {
@@ -885,6 +915,24 @@ describe("publishStickyComment", () => {
     addJobSummary: vi.fn().mockResolvedValue(undefined),
     warn: vi.fn(),
   } as const;
+
+  it("never adopts another lockfile's bot comment", async () => {
+    const client = commentClient();
+    client.listComments.mockResolvedValueOnce([
+      {
+        id: 4,
+        body: "<!-- capdelta:manifest-report:v1 -->",
+        authorLogin: "github-actions[bot]",
+      },
+      { id: 5, body: COMMENT_MARKER, authorLogin: "github-actions[bot]" },
+    ]);
+    const lockfilePath = "apps/web/package-lock.json";
+    const body = renderActionComment(adversarialReport(), { lockfilePath });
+    await expect(
+      publishStickyComment({ ...baseDelivery, body, lockfilePath }, client),
+    ).resolves.toEqual({ status: "created", commentId: 12 });
+    expect(client.updateComment).not.toHaveBeenCalled();
+  });
 
   it("creates a comment when no bot-owned marker exists", async () => {
     const client = commentClient();

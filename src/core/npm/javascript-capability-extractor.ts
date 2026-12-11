@@ -360,9 +360,14 @@ function signalInput(
   response: ParserResponse,
 ): SignalSourceInput {
   if (response.ok) {
+    // Transform-mode offsets index the transformed text the parser saw.
+    const parsedBytes =
+      response.transformedSource === undefined
+        ? bytes
+        : new TextEncoder().encode(response.transformedSource);
     return {
       file,
-      bytes,
+      bytes: parsedBytes,
       parseState: "parsed",
       commentRanges: response.comments,
       stringRanges: response.stringRanges,
@@ -521,25 +526,163 @@ async function discoverInstallFiles(
   for (const capability of hooks) {
     const command = scripts[capability.location.hook];
     if (typeof command !== "string") continue;
-    const file = literalNodeEntrypoint(command);
-    if (file === null) continue;
-    const normalized = file.replaceAll("\\", "/").replace(/^\.\//u, "");
-    resolveInside(root, normalized);
-    const locations = result.get(normalized) ?? [];
-    locations.push(capability.location);
-    result.set(normalized, locations);
+    for (const file of commandEntrypoints(command, scripts, new Set())) {
+      const normalized = file.replaceAll("\\", "/").replace(/^\.\//u, "");
+      try {
+        resolveInside(root, normalized);
+      } catch {
+        continue;
+      }
+      const locations = result.get(normalized) ?? [];
+      locations.push(capability.location);
+      result.set(normalized, locations);
+    }
   }
   return result;
 }
 
-function literalNodeEntrypoint(command: string): string | null {
-  const tokens = command.trim().match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/gu) ?? [];
-  if (tokens[0] !== "node") return null;
-  const candidate = tokens.find(
-    (token, index) => index > 0 && !token.startsWith("-"),
+const SHELLS = new Set(["sh", "bash", "/bin/sh", "/bin/bash"]);
+const NODE_VALUE_FLAGS = new Set([
+  "-r",
+  "--require",
+  "--import",
+  "-e",
+  "--eval",
+  "-p",
+  "--print",
+  "--loader",
+  "--conditions",
+  "-C",
+]);
+const NODE_MODULE_FLAGS = new Set(["-r", "--require", "--import"]);
+const UNSAFE_SHELL_CHARACTERS = /[$*?`]/u;
+const SCRIPT_FILE = /\.(?:[cm]?ts|[cm]?js)$/iu;
+
+/** Every file an install script names as node code, across chained commands. */
+function commandEntrypoints(
+  command: string,
+  scripts: Record<string, unknown>,
+  visited: Set<string>,
+  unwrapShell = true,
+): string[] {
+  const files: string[] = [];
+  for (const segment of shellSegments(command)) {
+    const tokens = shellTokens(segment);
+    const executable = unquoteShellToken(tokens[0] ?? "");
+    if (
+      unwrapShell &&
+      SHELLS.has(executable) &&
+      tokens[1] === "-c" &&
+      tokens[2] !== undefined
+    ) {
+      files.push(
+        ...commandEntrypoints(
+          unquoteShellToken(tokens[2]),
+          scripts,
+          visited,
+          false,
+        ),
+      );
+      continue;
+    }
+    if (
+      executable === "npm" &&
+      (tokens[1] === "run" || tokens[1] === "run-script")
+    ) {
+      const name = unquoteShellToken(tokens[2] ?? "");
+      const nested = scripts[name];
+      if (typeof nested === "string" && !visited.has(name)) {
+        visited.add(name);
+        files.push(...commandEntrypoints(nested, scripts, visited));
+      }
+      continue;
+    }
+    if (executable === "node") files.push(...nodeEntrypoints(tokens));
+  }
+  return files;
+}
+
+function nodeEntrypoints(tokens: readonly string[]): string[] {
+  const files: string[] = [];
+  for (let index = 1; index < tokens.length; index += 1) {
+    const token = tokens[index] ?? "";
+    if (token.startsWith("-")) {
+      if (!NODE_VALUE_FLAGS.has(token)) continue;
+      const value = tokens[index + 1];
+      index += 1;
+      if (value === undefined || !NODE_MODULE_FLAGS.has(token)) continue;
+      const required = unquoteShellToken(value);
+      if (isLocalScriptPath(required) && isSafeEntrypoint(required))
+        files.push(required);
+      continue;
+    }
+    const main = unquoteShellToken(token);
+    if (isSafeEntrypoint(main)) files.push(main);
+    break;
+  }
+  return files;
+}
+
+function isLocalScriptPath(value: string): boolean {
+  return (
+    value.startsWith("./") || value.startsWith("../") || SCRIPT_FILE.test(value)
   );
-  if (candidate === undefined || /[$*?`]/u.test(candidate)) return null;
-  return candidate.replace(/^(?:"|')|(?:"|')$/gu, "");
+}
+
+function isSafeEntrypoint(value: string): boolean {
+  return !UNSAFE_SHELL_CHARACTERS.test(value);
+}
+
+/** Splits on unquoted command separators; quotes are kept for the tokenizer. */
+function shellSegments(command: string): string[] {
+  const segments: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let index = 0;
+  while (index < command.length) {
+    const character = command[index] ?? "";
+    if (quote !== null) {
+      if (character === quote) quote = null;
+      current += character;
+      index += 1;
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      quote = character;
+      current += character;
+      index += 1;
+      continue;
+    }
+    const separator = shellSeparatorLength(command, index);
+    if (separator === 0) {
+      current += character;
+      index += 1;
+      continue;
+    }
+    segments.push(current);
+    current = "";
+    index += separator;
+  }
+  segments.push(current);
+  return segments;
+}
+
+/** 1 for `;` and `|`, 2 for `&&` and `||`, 0 for ordinary text. */
+function shellSeparatorLength(command: string, index: number): number {
+  const character = command[index];
+  const next = command[index + 1];
+  if (character === ";") return 1;
+  if (character === "|") return next === "|" ? 2 : 1;
+  if (character === "&" && next === "&") return 2;
+  return 0;
+}
+
+function shellTokens(segment: string): string[] {
+  return segment.trim().match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/gu) ?? [];
+}
+
+function unquoteShellToken(token: string): string {
+  return token.replace(/^(?:"|')|(?:"|')$/gu, "");
 }
 
 function resolveInside(root: string, file: string): string {

@@ -26,7 +26,7 @@ SARIF when the token allows it, and publishes one sticky comment.
 Preconditions: `npm run build` and `npm run package:action` after any change
 under `src/`, plus network access to `registry.npmjs.org`. The drive makes no
 request to GitHub. It starts a local stand-in for the GitHub REST API and the
-artifact service, and a real `capdelta-platform serve` with one seeded finding.
+artifact service, and a local mock intelligence server with one finding.
 
 ```sh
 .claude/skills/verify-capdelta/bin/action-drive
@@ -40,11 +40,12 @@ mismatch. Evidence lands in `<evidence dir>/<run-id>/action/`:
 - `<case>.artifact.json` is the JSON report the real bundle uploaded.
 - `<case>.server.log` records every stand-in request and status. The comment
   write must show 403.
-- `service.log` is the platform service log.
+- `service.log` is the mock intelligence server log.
 
 Cases: `summary-fallback`, `intel-confirmed`, `intel-retracted`.
 `ACTION_DRIVE_PORT` changes the stand-in base port (default 18812) and
-`ACTION_DRIVE_SERVICE_PORT` changes the platform port (default base + 10).
+`ACTION_DRIVE_SERVICE_PORT` changes the mock intelligence port (default base +
+10).
 
 ## What the stand-in does not prove
 

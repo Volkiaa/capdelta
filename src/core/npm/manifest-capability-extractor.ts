@@ -186,18 +186,22 @@ export async function extractNpmManifestCapabilities(
     "dependencies",
     source,
     diagnostics,
-    (name, requirement, evidence) => {
-      const targetName = npmAliasTarget(requirement);
-      return {
-        kind: "DEPENDENCY",
-        location: { kind: "manifest" },
-        name,
-        requirement,
-        ...(targetName === null ? {} : { targetName }),
-        evidence: [evidence],
-      };
-    },
+    dependencyCapability,
     capabilities,
+  );
+  const declared = new Set(
+    capabilities
+      .filter((capability) => capability.kind === "DEPENDENCY")
+      .map((capability) => capability.name),
+  );
+  collectStringMap(
+    root,
+    "optionalDependencies",
+    source,
+    diagnostics,
+    dependencyCapability,
+    capabilities,
+    declared,
   );
   collectStringMap(
     root,
@@ -456,13 +460,30 @@ function collectBin(
   }
 }
 
+function dependencyCapability(
+  name: string,
+  requirement: string,
+  evidence: Evidence,
+): Capability {
+  const targetName = npmAliasTarget(requirement);
+  return {
+    kind: "DEPENDENCY",
+    location: { kind: "manifest" },
+    name,
+    requirement,
+    ...(targetName === null ? {} : { targetName }),
+    evidence: [evidence],
+  };
+}
+
 function collectStringMap(
   root: JsonNode,
-  field: "dependencies" | "engines",
+  field: "dependencies" | "optionalDependencies" | "engines",
   source: SourceDocument,
   diagnostics: AnalysisDiagnostic[],
   create: (name: string, value: string, evidence: Evidence) => Capability,
   capabilities: Capability[],
+  skip: ReadonlySet<string> = new Set(),
 ): void {
   const map = getProperty(root, field);
   if (map === undefined) return;
@@ -471,6 +492,7 @@ function collectStringMap(
     return;
   }
   for (const entry of properties(map.value)) {
+    if (skip.has(entry.name)) continue;
     if (entry.value.type !== "string") {
       diagnostics.push(
         malformedField(

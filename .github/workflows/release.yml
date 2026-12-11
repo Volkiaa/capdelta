@@ -55,6 +55,9 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - name: Install dependencies and build the published files
+        run: npm ci --ignore-scripts && npm run build
       - name: Generate the SBOM of the bundled runtime dependencies
         run: npm sbom --sbom-format cyclonedx --package-lock-only --omit dev > capdelta.cdx.json
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -73,6 +76,10 @@ jobs:
             dist/action/index.js
             dist/action/javascript-parser-worker.js
           sbom-path: capdelta.cdx.json
+      - name: Publish to npm
+        # Opt-in and tokenless: npm exchanges the job's OIDC identity for publish rights.
+        if: vars.NPM_PUBLISH_ENABLED == 'true'
+        run: npm publish --provenance --access public
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

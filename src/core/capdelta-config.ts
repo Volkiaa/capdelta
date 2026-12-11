@@ -9,6 +9,7 @@ import {
   type ExceptableUnanalyzableKind,
 } from "./run-severity.js";
 import { NamedError } from "./named-error.js";
+import { isRecord } from "./guards.js";
 
 /** A reviewed exception to the default severity gate (PLAN §4.4). */
 export interface CapabilityAllowlistEntry {
@@ -97,14 +98,15 @@ type PendingEntry = Partial<CapabilityAllowlistEntry> &
   Partial<UnanalyzableExceptionEntry>;
 
 /**
- * Parse the deliberately small YAML subset used by `.capdelta.yml`.
- * Keeping this parser bounded avoids adding a runtime YAML dependency and
- * rejects YAML features that would make policy review ambiguous. The top-level
- * `allowlist:` and `unanalyzable:` keys (ADR-017) may each appear once, in
- * either order.
+ * Parse the deliberately small YAML subset used by `.capdelta.yml`, or the
+ * same two sections written as JSON. Keeping this parser bounded avoids adding
+ * a runtime YAML dependency and rejects YAML features that would make policy
+ * review ambiguous. The top-level `allowlist:` and `unanalyzable:` keys
+ * (ADR-017) may each appear once, in either order.
  */
 export function parseCapdeltaConfig(text: string): CapdeltaConfig {
   if (text.length === 0) return EMPTY_CONFIG;
+  if (text.trimStart().startsWith("{")) return parseJsonConfig(text);
   const lines = text
     .replaceAll("\r\n", "\n")
     .replaceAll("\r", "\n")
@@ -169,7 +171,108 @@ export function parseCapdeltaConfig(text: string): CapdeltaConfig {
   }
   commit();
   if (section === null) return EMPTY_CONFIG;
+  return buildConfig(entries);
+}
 
+function parseJsonConfig(text: string): CapdeltaConfig {
+  let value: unknown;
+  try {
+    value = JSON.parse(text) as unknown;
+  } catch (error: unknown) {
+    throw new CapdeltaConfigParseError("config is not valid JSON", {
+      cause: error,
+    });
+  }
+  if (!isRecord(value)) {
+    throw new CapdeltaConfigParseError("JSON config must be an object");
+  }
+  const entries: Record<ConfigSection, PendingEntry[]> = {
+    allowlist: [],
+    unanalyzable: [],
+  };
+  for (const [key, sectionValue] of Object.entries(value)) {
+    if (key !== "allowlist" && key !== "unanalyzable") {
+      throw new CapdeltaConfigParseError(
+        `unknown top-level key ${JSON.stringify(key)}`,
+      );
+    }
+    if (!Array.isArray(sectionValue)) {
+      throw new CapdeltaConfigParseError(`${key} must be an array`);
+    }
+    entries[key] = sectionValue.map((entry: unknown, index: number) =>
+      parseJsonEntry(key, entry, index),
+    );
+  }
+  return buildConfig(entries);
+}
+
+function parseJsonEntry(
+  section: ConfigSection,
+  value: unknown,
+  index: number,
+): PendingEntry {
+  const label = `${section} entry ${String(index + 1)}`;
+  if (!isRecord(value)) {
+    throw new CapdeltaConfigParseError(`${label} must be an object`);
+  }
+  const entry: PendingEntry = {};
+  const fields = sectionFields(section);
+  for (const [key, fieldValue] of Object.entries(value)) {
+    if (typeof fieldValue !== "string") {
+      throw new CapdeltaConfigParseError(
+        `${label} field ${JSON.stringify(key)} must be a string`,
+      );
+    }
+    if (!fields.includes(key)) {
+      throw new CapdeltaConfigParseError(
+        `${label} has unknown ${section} field ${JSON.stringify(key)}`,
+      );
+    }
+    assignJsonField(entry, key, fieldValue, label);
+  }
+  return entry;
+}
+
+function assignJsonField(
+  entry: PendingEntry,
+  key: string,
+  value: string,
+  label: string,
+): void {
+  switch (key) {
+    case "package":
+      entry.package = value;
+      return;
+    case "justification":
+      entry.justification = value;
+      return;
+    case "version":
+      if (!isExactSemver(value)) {
+        throw new CapdeltaConfigParseError(
+          `${label} version must be one exact semver, not a range or tag: ${JSON.stringify(value)}`,
+        );
+      }
+      entry.version = value;
+      return;
+    case "capability":
+      entry.capability = value as AllowlistedCapability;
+      return;
+    case "integrity":
+      entry.integrity = value;
+      return;
+    case "kind":
+      entry.kind = value as ExceptableUnanalyzableKind;
+      return;
+    default:
+      throw new CapdeltaConfigParseError(
+        `${label} has unknown field ${JSON.stringify(key)}`,
+      );
+  }
+}
+
+function buildConfig(
+  entries: Record<ConfigSection, PendingEntry[]>,
+): CapdeltaConfig {
   const allowlist = entries.allowlist.map((entry, index) =>
     normalizeEntry(entry, index),
   );
@@ -223,6 +326,12 @@ export function parseCapdeltaConfig(text: string): CapdeltaConfig {
   return { allowlist, unanalyzable };
 }
 
+function sectionFields(section: ConfigSection): readonly string[] {
+  return section === "allowlist"
+    ? ["package", "capability", "justification", "version"]
+    : ["package", "version", "integrity", "kind", "justification"];
+}
+
 function topLevelSection(trimmed: string, lineNumber: number): ConfigSection {
   if (trimmed === "allowlist:" || trimmed === "allowlist: []") {
     return "allowlist";
@@ -246,10 +355,7 @@ function assignField(
   if (separator <= 0) failParse(lineNumber, "expected field: value");
   const key = expression.slice(0, separator).trim();
   const rawValue = expression.slice(separator + 1).trim();
-  const allowed: readonly string[] =
-    section === "allowlist"
-      ? ["package", "capability", "justification", "version"]
-      : ["package", "version", "integrity", "kind", "justification"];
+  const allowed: readonly string[] = sectionFields(section);
   if (!allowed.includes(key)) {
     failParse(lineNumber, `unknown ${section} field ${JSON.stringify(key)}`);
   }

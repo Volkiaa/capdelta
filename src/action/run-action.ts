@@ -25,6 +25,7 @@ import {
 import type { LockfileFinding } from "../core/contract/lockfile-diff.js";
 import { renderSarifReport } from "../core/sarif-reporter.js";
 import {
+  lockfileSlug,
   publishStickyComment,
   renderActionComment,
   type CommentPublishResult,
@@ -141,7 +142,17 @@ export function actionFailureMessage(outcome: {
   return null;
 }
 
-const ARTIFACT_NAME = "capdelta-report";
+const ARTIFACT_PREFIX = "capdelta-report";
+const DEFAULT_LOCKFILE_PATH = "package-lock.json";
+// GitHub artifact names are capped at 80 characters; the slug absorbs the rest.
+const MAX_ARTIFACT_SLUG_CHARS = 80 - ARTIFACT_PREFIX.length - 1 - 8;
+
+/** One artifact per lockfile, so a monorepo worktree keeps every report. */
+export function artifactNameForLockfile(lockfilePath: string): string {
+  return lockfilePath === DEFAULT_LOCKFILE_PATH
+    ? ARTIFACT_PREFIX
+    : `${ARTIFACT_PREFIX}-${lockfileSlug(lockfilePath, MAX_ARTIFACT_SLUG_CHARS)}`;
+}
 
 export async function runAction(
   inputs: ActionInputs,
@@ -215,8 +226,9 @@ export async function runAction(
   });
   const report = parseRenderedReport(json);
 
+  const artifactName = artifactNameForLockfile(inputs.lockfilePath);
   const artifact = await withContext("upload JSON report artifact", () =>
-    adapters.uploadJson(ARTIFACT_NAME, json),
+    adapters.uploadJson(artifactName, json),
   );
   // ADR-020: only a fork gets a guaranteed read-only token. Every other PR,
   // Dependabot included, attempts the writes and degrades on a 403 refusal.
@@ -252,7 +264,8 @@ export async function runAction(
     );
   }
   const body = renderActionComment(report, {
-    artifactName: `${ARTIFACT_NAME}.json`,
+    artifactName: `${artifactName}.json`,
+    lockfilePath: inputs.lockfilePath,
   });
   const comment = await publishStickyComment(
     {
@@ -260,6 +273,7 @@ export async function runAction(
       repo: context.repo,
       issueNumber: context.pullRequestNumber,
       body,
+      lockfilePath: inputs.lockfilePath,
       readOnlyReason,
       addJobSummary: (markdown) => adapters.addJobSummary(markdown),
       warn: (message) => {
@@ -278,7 +292,14 @@ export async function runAction(
 
   adapters.setOutput(
     "status",
-    gate.fail || operationalFailure ? "failed" : "passed",
+    actionFailureMessage({
+      gate,
+      operationalFailure,
+      operationalFailureCount: operationalFailures,
+      strictFailure,
+    }) === null
+      ? "passed"
+      : "failed",
   );
   adapters.setOutput("artifact-id", String(artifact.id));
   adapters.setOutput("highest-severity", gate.highest ?? "none");

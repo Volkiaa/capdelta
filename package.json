@@ -1,8 +1,7 @@
 {
   "name": "capdelta",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "npm dependency behavioral diff: what can the new version do that the old one couldn't?",
-  "private": true,
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -13,14 +12,35 @@
     }
   },
   "bin": {
-    "capdelta": "dist/cli.js",
-    "capdelta-platform": "dist/platform-cli.js"
+    "capdelta": "dist/cli.js"
   },
   "files": [
     "dist/",
     "LICENSE",
-    "SECURITY.md"
+    "SECURITY.md",
+    "README.md"
   ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Volkiaa/capdelta.git"
+  },
+  "homepage": "https://github.com/Volkiaa/capdelta#readme",
+  "bugs": {
+    "url": "https://github.com/Volkiaa/capdelta/issues"
+  },
+  "keywords": [
+    "npm",
+    "security",
+    "supply-chain",
+    "lockfile",
+    "capabilities",
+    "static-analysis",
+    "github-action"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "license": "Apache-2.0",
   "engines": {
     "node": ">=22"

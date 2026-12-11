@@ -1,4 +1,5 @@
-import { resolve } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
+import { resolve, sep } from "node:path";
 import {
   analyzeChangedPackages,
   hasUnanalyzedContent,
@@ -7,7 +8,9 @@ import {
 import {
   emptyCapdeltaConfig,
   parseCapdeltaConfig,
+  type CapdeltaConfig,
 } from "../core/capdelta-config.js";
+import { isRecord } from "../core/guards.js";
 import { diffNpmLockfiles } from "../core/npm/lockfile-differ.js";
 import {
   IntelClientConfigurationError,
@@ -32,6 +35,7 @@ import {
   operationalFailureCount,
   operationalFailureMessage,
 } from "../core/run-severity.js";
+import { renderSarifReport } from "../core/sarif-reporter.js";
 import {
   CliOperationalError,
   CliUsageError,
@@ -44,6 +48,7 @@ import {
   parseCliArguments,
   STRICT_ANALYSIS_EXIT_CODE,
   USAGE_ERROR_EXIT_CODE,
+  type CliArguments,
 } from "./cli-options.js";
 import {
   inspectGitLockfileChange,
@@ -51,11 +56,20 @@ import {
   readGitBaseFile,
   readGitBaseLockfile,
 } from "./git-lockfile-retriever.js";
+import {
+  parseGitHubRepo,
+  readGitHubLockfiles,
+  resolveGitHubBranchPair,
+  resolveGitHubPr,
+  type GitHubBranchPairTarget,
+  type GitHubClientOptions,
+} from "./github-lockfile-retriever.js";
 
 export { CliError, CliOperationalError, CliUsageError } from "./cli-errors.js";
 
-const LOCKFILE_NAME = "package-lock.json";
+const DEFAULT_CONFIG_PATH = ".capdelta.yml";
 const DEFAULT_MAX_LOCKFILE_BYTES = 50 * 1024 * 1024;
+const MAX_CONFIG_BYTES = 256 * 1024;
 
 export interface CliRuntime {
   cwd: string;
@@ -74,6 +88,12 @@ export interface CliRuntime {
   analyze?: typeof analyzeChangedPackages;
 }
 
+interface AnalysisOutcome {
+  run: CapabilityAnalysisRun;
+  report: JsonRunReport;
+  lockfilePath: string;
+}
+
 export async function executeCli(
   argv: readonly string[],
   runtime: CliRuntime,
@@ -84,45 +104,20 @@ export async function executeCli(
       runtime.stdout(CLI_HELP);
       return 0;
     }
-    if (args.base === null) {
-      throw new CliUsageError("--base <ref> is required");
+    if (args.version) {
+      runtime.stdout(`capdelta ${await readPackageVersion()}\n`);
+      return 0;
     }
     const intelUrl =
       args.intelUrl === null ? null : validateIntelUrl(args.intelUrl).href;
-    const analysis = await analyzeCheckout(
-      args.base,
-      args.format,
-      args.configPath ?? ".capdelta.yml",
-      args.configPath === null,
-      intelUrl,
-      runtime,
-    );
+    const outcome = await analyzeTarget(args, intelUrl, runtime);
     // Unchanged lockfile: the PLAN §2 fast path has nothing to gate.
-    if (analysis === null) return 0;
+    if (outcome === null) return 0;
 
     // The report is already delivered; gate, strict, and operational failure
     // only pick the exit.
-    const gate = evaluateSeverityGate(analysis.report, args.failOn);
-    if (gate.fail) {
-      runtime.stderr(
-        `capdelta: ${String(gate.matchingCount)} finding(s) at or above ${args.failOn} (highest: ${gate.highest ?? "none"})\n`,
-      );
-    }
-    // ADR-018: a transient fetch failure that outlived its retries, or a
-    // deadline/cancellation stop, fails the run even in report-only mode.
-    const operationalCount = operationalFailureCount(analysis.run);
-    const operationalFailure = hasOperationalFailure(analysis.run);
-    if (operationalFailure) {
-      runtime.stderr(`${operationalFailureMessage(operationalCount)}\n`);
-    }
-    if (args.strict && hasUnanalyzedContent(analysis.run)) {
-      runtime.stderr("capdelta: strict mode found unanalyzed content\n");
-      // PLAN §4.5 promises exit 2 for unanalyzed content, even when the
-      // severity gate or an operational failure also failed; stderr above
-      // still names every cause.
-      return STRICT_ANALYSIS_EXIT_CODE;
-    }
-    return gate.fail || operationalFailure ? 1 : 0;
+    await deliverReport(outcome, args, runtime);
+    return decideExit(outcome, args, runtime);
   } catch (error: unknown) {
     // A service URL the operator typed is a usage error, not a check result.
     const exitCode =
@@ -142,37 +137,206 @@ export async function executeCli(
   }
 }
 
-async function analyzeCheckout(
-  base: string,
-  format: "text" | "json",
-  configPath: string,
-  allowMissingConfig: boolean,
+async function analyzeTarget(
+  args: CliArguments,
   intelUrl: string | null,
   runtime: CliRuntime,
-): Promise<{ run: CapabilityAnalysisRun; report: JsonRunReport } | null> {
+): Promise<AnalysisOutcome | null> {
+  if (args.newLockfilePath !== null) {
+    return analyzeLocalFiles(args, args.newLockfilePath, intelUrl, runtime);
+  }
+  if (args.repo !== null) {
+    return analyzeGitHubRepository(args, args.repo, intelUrl, runtime);
+  }
+  if (args.base !== null) {
+    return analyzeGitCheckout(args, args.base, intelUrl, runtime);
+  }
+  throw new CliUsageError(
+    "one of --base, --repo, or --new-lockfile is required",
+  );
+}
+
+async function analyzeGitCheckout(
+  args: CliArguments,
+  base: string,
+  intelUrl: string | null,
+  runtime: CliRuntime,
+): Promise<AnalysisOutcome | null> {
   const maxLockfileBytes = resolveMaxLockfileBytes(runtime.maxLockfileBytes);
-  const inspection = await inspectGitLockfileChange(base, runtime.cwd);
+  const inspection = await inspectGitLockfileChange(
+    base,
+    runtime.cwd,
+    {},
+    args.lockfilePath,
+  );
   if (!inspection.changed) return null;
 
   const [baseText, headText] = await Promise.all([
-    readGitBaseLockfile(inspection.commit, runtime.cwd, maxLockfileBytes),
-    readHeadLockfile(runtime.cwd, maxLockfileBytes),
+    readGitBaseLockfile(
+      inspection.commit,
+      runtime.cwd,
+      maxLockfileBytes,
+      args.lockfilePath,
+    ),
+    readHeadLockfile(runtime.cwd, args.lockfilePath, maxLockfileBytes),
   ]);
-  const oldLockfile =
-    baseText === null ? null : parseLockfile(baseText, "base");
-  const headLockfile = parseLockfile(headText, "head");
   const config = await readBaseConfig(
     inspection.commit,
     runtime,
-    configPath,
-    allowMissingConfig,
+    args.configPath ?? DEFAULT_CONFIG_PATH,
+    args.configPath === null,
   );
-  const lockfileDiff = diffNpmLockfiles(oldLockfile, headLockfile);
-  if (intelUrl !== null) {
+  return analyzeLockfiles({
+    oldLockfile:
+      baseText === null
+        ? null
+        : parseLockfile(baseText, "base", args.lockfilePath),
+    headLockfile: parseLockfile(headText, "head", args.lockfilePath),
+    config,
+    intelUrl,
+    lockfilePath: args.lockfilePath,
+    runtime,
+  });
+}
+
+async function analyzeLocalFiles(
+  args: CliArguments,
+  newLockfilePath: string,
+  intelUrl: string | null,
+  runtime: CliRuntime,
+): Promise<AnalysisOutcome> {
+  const maxLockfileBytes = resolveMaxLockfileBytes(runtime.maxLockfileBytes);
+  const oldLockfilePath = args.oldLockfilePath;
+  const [oldText, headText] = await Promise.all([
+    oldLockfilePath === null
+      ? Promise.resolve(null)
+      : readLocalLockfile(
+          resolve(runtime.cwd, oldLockfilePath),
+          `baseline lockfile ${oldLockfilePath}`,
+          maxLockfileBytes,
+        ),
+    readLocalLockfile(
+      resolve(runtime.cwd, newLockfilePath),
+      `head lockfile ${newLockfilePath}`,
+      maxLockfileBytes,
+    ),
+  ]);
+  const config = await readLocalConfig(
+    runtime.cwd,
+    args.configPath ?? DEFAULT_CONFIG_PATH,
+    args.configPath === null,
+  );
+  return analyzeLockfiles({
+    oldLockfile:
+      oldText === null || oldLockfilePath === null
+        ? null
+        : parseLockfile(oldText, "base", oldLockfilePath),
+    headLockfile: parseLockfile(headText, "head", newLockfilePath),
+    config,
+    intelUrl,
+    lockfilePath: args.lockfilePath,
+    runtime,
+  });
+}
+
+async function analyzeGitHubRepository(
+  args: CliArguments,
+  repoInput: string,
+  intelUrl: string | null,
+  runtime: CliRuntime,
+): Promise<AnalysisOutcome | null> {
+  const repo = parseGitHubRepo(repoInput);
+  const options: GitHubClientOptions =
+    runtime.fetchImpl === undefined ? {} : { fetchImpl: runtime.fetchImpl };
+  const prNumber = args.pr;
+  let target: GitHubBranchPairTarget;
+  if (prNumber !== null) {
+    const pullRequest = await resolveGitHubPr(
+      {
+        owner: repo.owner,
+        repo: repo.repo,
+        prNumber,
+        lockfilePath: args.lockfilePath,
+      },
+      options,
+    );
+    if (!pullRequest.lockfileChanged) return null;
+    target = pullRequest;
+  } else {
+    target = await resolveGitHubBranchPair(
+      {
+        owner: repo.owner,
+        repo: repo.repo,
+        ...(args.base === null ? {} : { baseRef: args.base }),
+        ...(args.head === null ? {} : { headRef: args.head }),
+      },
+      options,
+    );
+    if (target.baseSha === target.headSha) return null;
+  }
+
+  const configPath = args.configPath ?? DEFAULT_CONFIG_PATH;
+  const contents = await readGitHubLockfiles(
+    {
+      owner: repo.owner,
+      repo: repo.repo,
+      baseSha: target.baseSha,
+      headSha: target.headSha,
+      headOwner: target.headOwner,
+      headRepo: target.headRepo,
+      lockfilePath: args.lockfilePath,
+      configPath,
+      maxLockfileBytes: resolveMaxLockfileBytes(runtime.maxLockfileBytes),
+    },
+    options,
+  );
+  if (args.configPath !== null && contents.config === null) {
+    runtime.stderr(
+      `capdelta: ${terminalSafeText(configPath)} is not present at base ${target.baseSha}; no exceptions applied\n`,
+    );
+  }
+  return analyzeLockfiles({
+    oldLockfile:
+      contents.baseLockfile === null
+        ? null
+        : parseLockfile(contents.baseLockfile, "base", args.lockfilePath),
+    headLockfile: parseLockfile(
+      contents.headLockfile,
+      "head",
+      args.lockfilePath,
+    ),
+    config:
+      contents.config === null
+        ? emptyCapdeltaConfig()
+        : parseConfigText(contents.config, configPath, "base"),
+    intelUrl,
+    lockfilePath: args.lockfilePath,
+    runtime,
+  });
+}
+
+interface LockfileAnalysisRequest {
+  oldLockfile: unknown;
+  headLockfile: unknown;
+  config: CapdeltaConfig;
+  intelUrl: string | null;
+  lockfilePath: string;
+  runtime: CliRuntime;
+}
+
+async function analyzeLockfiles(
+  request: LockfileAnalysisRequest,
+): Promise<AnalysisOutcome> {
+  const { runtime } = request;
+  const lockfileDiff = diffNpmLockfiles(
+    request.oldLockfile,
+    request.headLockfile,
+  );
+  if (request.intelUrl !== null) {
     // The feed URL is a CLI argument only. Reading it from .capdelta.yml would
     // let a pull request point the check at a feed that never matches (ADR-015).
     const intel = await lookupIntel(lockfileDiff.changed, {
-      baseUrl: intelUrl,
+      baseUrl: request.intelUrl,
       ...(runtime.fetchImpl === undefined
         ? {}
         : { fetchImpl: runtime.fetchImpl }),
@@ -193,18 +357,86 @@ async function analyzeCheckout(
         : { fetchImpl: runtime.fetchImpl }),
       ...(runtime.sleep === undefined ? {} : { sleep: runtime.sleep }),
     },
-    config,
+    config: request.config,
   });
-  const report = buildRunReport(analysis);
-  runtime.stdout(
-    format === "json"
-      ? formatJsonRunReport(report)
-      : formatTextRunReport(report),
-  );
-  return { run: analysis, report };
+  return {
+    run: analysis,
+    report: buildRunReport(analysis),
+    lockfilePath: request.lockfilePath,
+  };
 }
 
-const MAX_CONFIG_BYTES = 256 * 1024;
+async function deliverReport(
+  outcome: AnalysisOutcome,
+  args: CliArguments,
+  runtime: CliRuntime,
+): Promise<void> {
+  const text =
+    args.format === "sarif"
+      ? renderSarifReport(outcome.run, {
+          lockfilePath: outcome.lockfilePath,
+        })
+      : args.format === "json"
+        ? formatJsonRunReport(outcome.report)
+        : formatTextRunReport(outcome.report);
+  if (args.outputPath === null) {
+    runtime.stdout(text);
+    return;
+  }
+  try {
+    await writeFile(resolve(runtime.cwd, args.outputPath), text, "utf8");
+  } catch (error: unknown) {
+    throw new CliOperationalError(
+      `cannot write the report to ${args.outputPath}`,
+      { cause: error },
+    );
+  }
+}
+
+function decideExit(
+  outcome: AnalysisOutcome,
+  args: CliArguments,
+  runtime: CliRuntime,
+): number {
+  const gate = evaluateSeverityGate(outcome.report, args.failOn);
+  if (gate.fail) {
+    runtime.stderr(
+      `capdelta: ${String(gate.matchingCount)} finding(s) at or above ${args.failOn} (highest: ${gate.highest ?? "none"})\n`,
+    );
+  }
+  // ADR-018: a transient fetch failure that outlived its retries, or a
+  // deadline/cancellation stop, fails the run even in report-only mode.
+  const operationalCount = operationalFailureCount(outcome.run);
+  const operationalFailure = hasOperationalFailure(outcome.run);
+  if (operationalFailure) {
+    runtime.stderr(`${operationalFailureMessage(operationalCount)}\n`);
+  }
+  if (args.strict && hasUnanalyzedContent(outcome.run)) {
+    runtime.stderr("capdelta: strict mode found unanalyzed content\n");
+    // PLAN §4.5 promises exit 2 for unanalyzed content, even when the
+    // severity gate or an operational failure also failed; stderr above
+    // still names every cause.
+    return STRICT_ANALYSIS_EXIT_CODE;
+  }
+  return gate.fail || operationalFailure ? 1 : 0;
+}
+
+async function readPackageVersion(): Promise<string> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(
+      await readFile(new URL("../../package.json", import.meta.url), "utf8"),
+    ) as unknown;
+  } catch (error: unknown) {
+    throw new CliOperationalError("cannot read the capdelta package version", {
+      cause: error,
+    });
+  }
+  if (!isRecord(parsed) || typeof parsed.version !== "string") {
+    throw new CliOperationalError("capdelta package.json has no version");
+  }
+  return parsed.version;
+}
 
 /**
  * Policy comes from the same base commit as the base lockfile, never the
@@ -217,7 +449,7 @@ async function readBaseConfig(
   runtime: CliRuntime,
   configPath: string,
   isDefault: boolean,
-): Promise<ReturnType<typeof emptyCapdeltaConfig>> {
+): Promise<CapdeltaConfig> {
   const text = await readGitBaseFile(
     commit,
     runtime.cwd,
@@ -247,13 +479,65 @@ async function readBaseConfig(
     }
     return emptyCapdeltaConfig();
   }
+  return parseConfigText(text, configPath, "base");
+}
+
+async function readLocalConfig(
+  cwd: string,
+  configPath: string,
+  isDefault: boolean,
+): Promise<CapdeltaConfig> {
+  let read: ReadRegularFileResult;
   try {
-    return parseCapdeltaConfig(text);
+    read = await readRegularFile(resolve(cwd, configPath), MAX_CONFIG_BYTES);
   } catch (error: unknown) {
-    throw new CliOperationalError(`base config ${configPath} is invalid`, {
+    if (isMissingFile(error)) {
+      if (!isDefault) {
+        throw new CliUsageError(`config ${configPath} does not exist`);
+      }
+      return emptyCapdeltaConfig();
+    }
+    throw new CliOperationalError(`cannot read config ${configPath}`, {
       cause: error,
     });
   }
+  if (read.kind === "not-regular") {
+    throw new CliOperationalError(
+      `config ${configPath} must be a regular file, not a symlink`,
+    );
+  }
+  if (read.kind === "too-large") {
+    throw new CliOperationalError(
+      `config ${configPath} exceeds the ${String(MAX_CONFIG_BYTES)} byte limit`,
+    );
+  }
+  return parseConfigText(
+    decodeUtf8(read.bytes, `config ${configPath}`),
+    configPath,
+    "config",
+  );
+}
+
+function parseConfigText(
+  text: string,
+  configPath: string,
+  kind: "base" | "config",
+): CapdeltaConfig {
+  try {
+    return parseCapdeltaConfig(text);
+  } catch (error: unknown) {
+    throw new CliOperationalError(`${kind} config ${configPath} is invalid`, {
+      cause: error,
+    });
+  }
+}
+
+function isMissingFile(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "ENOENT"
+  );
 }
 
 function resolveMaxLockfileBytes(value: number | undefined): number {
@@ -266,43 +550,76 @@ function resolveMaxLockfileBytes(value: number | undefined): number {
   return resolved;
 }
 
+function resolveLockfilePath(cwd: string, lockfilePath: string): string {
+  const root = resolve(cwd);
+  const path = resolve(root, ...lockfilePath.split("/"));
+  if (path !== root && !path.startsWith(`${root}${sep}`)) {
+    throw new CliOperationalError(
+      `${JSON.stringify(lockfilePath)} escapes the working directory`,
+    );
+  }
+  return path;
+}
+
 async function readHeadLockfile(
   cwd: string,
+  lockfilePath: string,
   maxBytes: number,
 ): Promise<string> {
-  const path = resolve(cwd, LOCKFILE_NAME);
+  return readLocalLockfile(
+    resolveLockfilePath(cwd, lockfilePath),
+    `head ${lockfilePath}`,
+    maxBytes,
+  );
+}
+
+async function readLocalLockfile(
+  path: string,
+  label: string,
+  maxBytes: number,
+): Promise<string> {
   let read: ReadRegularFileResult;
   try {
     read = await readRegularFile(path, maxBytes);
   } catch (error: unknown) {
     const message =
       readRegularFileOperation(error) === "inspect"
-        ? `cannot inspect head ${LOCKFILE_NAME}`
-        : `cannot read head ${LOCKFILE_NAME}`;
+        ? `cannot inspect ${label}`
+        : `cannot read ${label}`;
     throw new CliOperationalError(message, {
       cause: error,
     });
   }
   if (read.kind === "not-regular") {
     throw new CliOperationalError(
-      `head ${LOCKFILE_NAME} must be a regular file, not a symlink`,
+      `${label} must be a regular file, not a symlink`,
     );
   }
   if (read.kind === "too-large") {
     throw new CliOperationalError(
-      `head ${LOCKFILE_NAME} exceeds the ${String(maxBytes)} byte limit`,
+      `${label} exceeds the ${String(maxBytes)} byte limit`,
     );
   }
-  return decodeUtf8(read.bytes, `head ${LOCKFILE_NAME}`);
+  return decodeUtf8(read.bytes, label);
 }
 
-function parseLockfile(text: string, side: "base" | "head"): unknown {
+function parseLockfile(
+  text: string,
+  side: "base" | "head",
+  lockfilePath: string,
+): Record<string, unknown> {
+  let parsed: unknown;
   try {
-    return JSON.parse(text) as unknown;
+    parsed = JSON.parse(text) as unknown;
   } catch (error: unknown) {
+    throw new CliOperationalError(`${side} ${lockfilePath} is not valid JSON`, {
+      cause: error,
+    });
+  }
+  if (!isRecord(parsed)) {
     throw new CliOperationalError(
-      `${side} ${LOCKFILE_NAME} is not valid JSON`,
-      { cause: error },
+      `${side} ${lockfilePath} is not a JSON object`,
     );
   }
+  return parsed;
 }

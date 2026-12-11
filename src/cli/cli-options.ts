@@ -3,6 +3,7 @@ import {
   SeverityGateConfigurationError,
   type FailOn,
 } from "../core/run-severity.js";
+import { isNormalizedRelativePosixPath } from "../core/repository-path.js";
 import { CliUsageError } from "./cli-errors.js";
 
 /**
@@ -14,128 +15,322 @@ export const USAGE_ERROR_EXIT_CODE = 64;
 export const STRICT_ANALYSIS_EXIT_CODE = 2;
 // PLAN §4.5
 export const DEFAULT_FAIL_ON: FailOn = "CRITICAL";
+export const DEFAULT_LOCKFILE_PATH = "package-lock.json";
+
+export type CliFormat = "text" | "json" | "sarif";
 
 export const CLI_HELP = [
-  "Usage: capdelta --base <ref> [--format text|json] [--config path] [--fail-on severity] [--strict] [--intel-url url]",
+  "Usage:",
+  "  capdelta --base <ref> [options]",
+  "  capdelta --repo <owner/name|url> [--base <ref>] [--head <ref> | --pr <number>] [options]",
+  "  capdelta --new-lockfile <path> [--old-lockfile <path>] [options]",
+  "  capdelta --version",
   "",
-  "Compare the checkout's package-lock.json with a Git base revision.",
+  "Compare an npm lockfile with a Git base revision, a GitHub repository, or",
+  "another local lockfile.",
   "",
   "Options:",
-  "  --base <ref>          Git revision used as the baseline (required)",
-  "  --format text|json    Report format (default: text)",
-  "  --config <path>       Allowlist config, read from the base commit",
-  "                        (relative to cwd; default: .capdelta.yml)",
-  "  --intel-url <url>     Query a shared intelligence feed for artifacts",
-  "                        reviewers confirmed malicious (https, or http on",
-  "                        localhost, 127.0.0.1, [::1])",
-  "  --fail-on <severity>  Exit 1 at or above CRITICAL, HIGH, MEDIUM, LOW, INFO,",
-  "                        or never with none (default: CRITICAL)",
-  "  --strict              Exit 2 when any content is unanalyzed; takes",
-  "                        precedence over --fail-on",
-  "  --help                Show this help",
+  "  --base <ref>           Git revision used as the baseline; with --repo, the",
+  "                         base branch (default: the repository default branch)",
+  "  --repo <owner/name>    Analyze a GitHub repository through the REST API",
+  "                         without cloning (owner/name or a GitHub URL)",
+  "  --head <ref>           Head ref or SHA for --repo mode (default: the",
+  "                         repository default branch)",
+  "  --pr <number>          Pull request number for --repo mode; resolves the",
+  "                         base and head SHAs and the changed files",
+  "  --lockfile <path>      Lockfile to diff, relative to the working directory",
+  "                         or repository root (default: package-lock.json)",
+  "  --old-lockfile <path>  Baseline lockfile read directly from disk; requires",
+  "                         --new-lockfile",
+  "  --new-lockfile <path>  Current lockfile read directly from disk; without",
+  "                         --old-lockfile this is first-run mode",
+  "  --format <format>      Report format: text, json, or sarif (default: text)",
+  "  --output <path>        Write the report to a file instead of stdout",
+  "  --config <path>        Allowlist config, read from the base commit in Git",
+  "                         and GitHub modes (default: .capdelta.yml)",
+  "  --intel-url <url>      Query a shared intelligence feed for artifacts",
+  "                         reviewers confirmed malicious (https, or http on",
+  "                         localhost, 127.0.0.1, [::1])",
+  "  --fail-on <severity>   Exit 1 at or above CRITICAL, HIGH, MEDIUM, LOW, INFO,",
+  "                         or never with none (default: CRITICAL)",
+  "  --strict               Exit 2 when any content is unanalyzed; takes",
+  "                         precedence over --fail-on",
+  "  --version              Print the capdelta version and exit",
+  "  --help                 Show this help",
   "",
 ].join("\n");
 
 export interface CliArguments {
   help: boolean;
+  version: boolean;
   base: string | null;
-  format: "text" | "json";
+  repo: string | null;
+  head: string | null;
+  pr: number | null;
+  lockfilePath: string;
+  oldLockfilePath: string | null;
+  newLockfilePath: string | null;
+  outputPath: string | null;
+  format: CliFormat;
   configPath: string | null;
   failOn: FailOn;
   strict: boolean;
   intelUrl: string | null;
 }
 
-export function parseCliArguments(argv: readonly string[]): CliArguments {
-  let help = false;
-  let base: string | null = null;
-  let format: "text" | "json" = "text";
-  let formatSeen = false;
-  let configPath: string | null = null;
-  let failOn: FailOn | null = null;
-  let strict = false;
-  let intelUrl: string | null = null;
-
-  for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index];
-    if (argument === "--help") {
-      help = true;
-      continue;
-    }
-    if (argument === "--base") {
-      if (base !== null)
-        throw new CliUsageError("--base may only be provided once");
-      base = readFlagValue(argv, index, "--base", "a Git revision");
-      index += 1;
-      continue;
-    }
-    if (argument === "--format") {
-      if (formatSeen) {
-        throw new CliUsageError("--format may only be provided once");
-      }
-      const value = argv[index + 1];
-      if (value !== "text" && value !== "json") {
-        throw new CliUsageError("--format must be text or json");
-      }
-      format = value;
-      formatSeen = true;
-      index += 1;
-      continue;
-    }
-    if (argument === "--config") {
-      if (configPath !== null) {
-        throw new CliUsageError("--config may only be provided once");
-      }
-      configPath = readFlagValue(argv, index, "--config", "a path");
-      index += 1;
-      continue;
-    }
-    if (argument === "--fail-on") {
-      if (failOn !== null) {
-        throw new CliUsageError("--fail-on may only be provided once");
-      }
-      failOn = parseFailOnArgument(argv[index + 1]);
-      index += 1;
-      continue;
-    }
-    if (argument === "--strict") {
-      if (strict) throw new CliUsageError("--strict may only be provided once");
-      strict = true;
-      continue;
-    }
-    if (argument === "--intel-url") {
-      if (intelUrl !== null) {
-        throw new CliUsageError("--intel-url may only be provided once");
-      }
-      intelUrl = readFlagValue(argv, index, "--intel-url", "a URL");
-      index += 1;
-      continue;
-    }
-    throw new CliUsageError(`unknown argument ${JSON.stringify(argument)}`);
-  }
-
-  return {
-    help,
-    base,
-    format,
-    configPath,
-    failOn: failOn ?? DEFAULT_FAIL_ON,
-    strict,
-    intelUrl,
-  };
+interface FlagDefinition {
+  takesValue: boolean;
+  apply(args: CliArguments, value: string | undefined): void;
 }
 
-function readFlagValue(
-  argv: readonly string[],
-  index: number,
+const FLAGS = new Map<string, FlagDefinition>([
+  [
+    "--help",
+    {
+      takesValue: false,
+      apply: (args) => {
+        args.help = true;
+      },
+    },
+  ],
+  [
+    "--version",
+    {
+      takesValue: false,
+      apply: (args) => {
+        args.version = true;
+      },
+    },
+  ],
+  [
+    "--strict",
+    {
+      takesValue: false,
+      apply: (args) => {
+        args.strict = true;
+      },
+    },
+  ],
+  [
+    "--base",
+    {
+      takesValue: true,
+      apply: (args, value) => {
+        args.base = requireValue("--base", value, "a Git revision");
+      },
+    },
+  ],
+  [
+    "--repo",
+    {
+      takesValue: true,
+      apply: (args, value) => {
+        args.repo = requireValue("--repo", value, "owner/name or a GitHub URL");
+      },
+    },
+  ],
+  [
+    "--head",
+    {
+      takesValue: true,
+      apply: (args, value) => {
+        args.head = requireValue("--head", value, "a Git ref");
+      },
+    },
+  ],
+  [
+    "--pr",
+    {
+      takesValue: true,
+      apply: (args, value) => {
+        args.pr = parsePrNumber(value);
+      },
+    },
+  ],
+  [
+    "--lockfile",
+    {
+      takesValue: true,
+      apply: (args, value) => {
+        args.lockfilePath = parseLockfilePath("--lockfile", value);
+      },
+    },
+  ],
+  [
+    "--old-lockfile",
+    {
+      takesValue: true,
+      apply: (args, value) => {
+        args.oldLockfilePath = requireValue("--old-lockfile", value, "a path");
+      },
+    },
+  ],
+  [
+    "--new-lockfile",
+    {
+      takesValue: true,
+      apply: (args, value) => {
+        args.newLockfilePath = requireValue("--new-lockfile", value, "a path");
+      },
+    },
+  ],
+  [
+    "--output",
+    {
+      takesValue: true,
+      apply: (args, value) => {
+        args.outputPath = requireValue("--output", value, "a path");
+      },
+    },
+  ],
+  [
+    "--format",
+    {
+      takesValue: true,
+      apply: (args, value) => {
+        args.format = parseFormat(value);
+      },
+    },
+  ],
+  [
+    "--config",
+    {
+      takesValue: true,
+      apply: (args, value) => {
+        args.configPath = requireValue("--config", value, "a path");
+      },
+    },
+  ],
+  [
+    "--fail-on",
+    {
+      takesValue: true,
+      apply: (args, value) => {
+        args.failOn = parseFailOnArgument(value);
+      },
+    },
+  ],
+  [
+    "--intel-url",
+    {
+      takesValue: true,
+      apply: (args, value) => {
+        args.intelUrl = requireValue("--intel-url", value, "a URL");
+      },
+    },
+  ],
+]);
+
+export function parseCliArguments(argv: readonly string[]): CliArguments {
+  const args: CliArguments = {
+    help: false,
+    version: false,
+    base: null,
+    repo: null,
+    head: null,
+    pr: null,
+    lockfilePath: DEFAULT_LOCKFILE_PATH,
+    oldLockfilePath: null,
+    newLockfilePath: null,
+    outputPath: null,
+    format: "text",
+    configPath: null,
+    failOn: DEFAULT_FAIL_ON,
+    strict: false,
+    intelUrl: null,
+  };
+  const seen = new Set<string>();
+
+  let skipValue = false;
+  for (const [index, argument] of argv.entries()) {
+    if (skipValue) {
+      skipValue = false;
+      continue;
+    }
+    const definition = FLAGS.get(argument);
+    if (definition === undefined) {
+      throw new CliUsageError(`unknown argument ${JSON.stringify(argument)}`);
+    }
+    if (seen.has(argument)) {
+      throw new CliUsageError(`${argument} may only be provided once`);
+    }
+    seen.add(argument);
+    definition.apply(args, argv[index + 1]);
+    skipValue = definition.takesValue;
+  }
+
+  validateCombinations(args);
+  return args;
+}
+
+function validateCombinations(args: CliArguments): void {
+  if (args.oldLockfilePath !== null && args.newLockfilePath === null) {
+    throw new CliUsageError("--old-lockfile requires --new-lockfile");
+  }
+  if (args.oldLockfilePath !== null || args.newLockfilePath !== null) {
+    for (const [flag, present] of [
+      ["--base", args.base !== null],
+      ["--repo", args.repo !== null],
+      ["--head", args.head !== null],
+      ["--pr", args.pr !== null],
+    ] as const) {
+      if (present) {
+        throw new CliUsageError(
+          `${flag} cannot be combined with --old-lockfile or --new-lockfile`,
+        );
+      }
+    }
+  }
+  if (args.head !== null && args.repo === null) {
+    throw new CliUsageError("--head requires --repo");
+  }
+  if (args.pr !== null && args.repo === null) {
+    throw new CliUsageError("--pr requires --repo");
+  }
+  if (args.pr !== null && args.head !== null) {
+    throw new CliUsageError("--pr cannot be combined with --head");
+  }
+  if (args.pr !== null && args.base !== null) {
+    throw new CliUsageError("--pr cannot be combined with --base");
+  }
+}
+
+function requireValue(
   flag: string,
+  value: string | undefined,
   noun: string,
 ): string {
-  const value = argv[index + 1];
   if (value === undefined || value.length === 0 || value.startsWith("--")) {
     throw new CliUsageError(`${flag} requires ${noun}`);
   }
   return value;
+}
+
+function parseLockfilePath(flag: string, value: string | undefined): string {
+  const path = requireValue(flag, value, "a path");
+  if (!isNormalizedRelativePosixPath(path)) {
+    throw new CliUsageError(`${flag} must be a normalized relative POSIX path`);
+  }
+  return path;
+}
+
+function parsePrNumber(value: string | undefined): number {
+  const raw = requireValue("--pr", value, "a pull request number");
+  if (!/^[1-9][0-9]*$/u.test(raw)) {
+    throw new CliUsageError("--pr must be a positive integer");
+  }
+  const number = Number(raw);
+  if (!Number.isSafeInteger(number)) {
+    throw new CliUsageError("--pr must be a positive integer");
+  }
+  return number;
+}
+
+function parseFormat(value: string | undefined): CliFormat {
+  if (value === "text" || value === "json" || value === "sarif") {
+    return value;
+  }
+  throw new CliUsageError("--format must be text, json, or sarif");
 }
 
 function parseFailOnArgument(value: string | undefined): FailOn {

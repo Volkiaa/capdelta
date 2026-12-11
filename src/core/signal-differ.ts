@@ -89,9 +89,9 @@ export function diffSignals(
   const oldUnparseableBytes = oldSet === null ? 0 : unparseableBytes(oldSet);
   const newUnparseableBytes = unparseableBytes(newSet);
   if (oldSet !== null && newUnparseableBytes > oldUnparseableBytes) {
-    const evidence =
-      newSet.sourceFiles.find((file) => file.parseState !== "parsed") ??
-      newSet.sourceFiles[0];
+    const evidence = newSet.sourceFiles.find((file) =>
+      isUnparseable(file.parseState),
+    );
     if (evidence !== undefined) {
       findings.push({
         kind: "unparseable-bytes-growth",
@@ -122,9 +122,17 @@ function isNewlyUnparseable(
 function unparseableBytes(set: SignalSet): number {
   return set.sourceFiles.reduce(
     (total, file) =>
-      total + (file.parseState === "parsed" ? 0 : file.byteLength),
+      total + (isUnparseable(file.parseState) ? file.byteLength : 0),
     0,
   );
+}
+
+/**
+ * Unsupported source is readable and already reported as a diagnostic;
+ * only bytes the parser could not turn into observations count as a loss.
+ */
+function isUnparseable(state: SignalFileObservation["parseState"]): boolean {
+  return state === "unparseable" || state === "unreadable";
 }
 
 /** Per-file signal additions: unparseable content, entropy and import-time loops. */
@@ -133,7 +141,7 @@ function fileFindings(
   previous: SignalFileObservation | undefined,
 ): SignalFinding[] {
   const found: SignalFinding[] = [];
-  if (file.parseState !== "parsed" && isNewlyUnparseable(file, previous)) {
+  if (isUnparseable(file.parseState) && isNewlyUnparseable(file, previous)) {
     found.push({
       kind: "unparseable-file",
       severity: "MEDIUM",

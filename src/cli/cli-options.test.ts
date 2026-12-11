@@ -1,29 +1,90 @@
 import { describe, expect, it } from "vitest";
 import { CliUsageError } from "./cli-errors.js";
-import { CLI_HELP, parseCliArguments } from "./cli-options.js";
+import {
+  CLI_HELP,
+  parseCliArguments,
+  type CliArguments,
+} from "./cli-options.js";
+
+function defaults(overrides: Partial<CliArguments> = {}): CliArguments {
+  return {
+    help: false,
+    version: false,
+    base: null,
+    repo: null,
+    head: null,
+    pr: null,
+    lockfilePath: "package-lock.json",
+    oldLockfilePath: null,
+    newLockfilePath: null,
+    outputPath: null,
+    format: "text",
+    configPath: null,
+    failOn: "CRITICAL",
+    strict: false,
+    intelUrl: null,
+    ...overrides,
+  };
+}
 
 describe("CLI options", () => {
   it("parses the base and optional report format", () => {
-    expect(parseCliArguments(["--base", "main"])).toEqual({
-      help: false,
-      base: "main",
-      format: "text",
-      configPath: null,
-      failOn: "CRITICAL",
-      strict: false,
-      intelUrl: null,
-    });
+    expect(parseCliArguments(["--base", "main"])).toEqual(
+      defaults({ base: "main" }),
+    );
     expect(
       parseCliArguments(["--format", "json", "--base", "origin/main"]),
-    ).toEqual({
-      help: false,
-      base: "origin/main",
-      format: "json",
-      configPath: null,
-      failOn: "CRITICAL",
-      strict: false,
-      intelUrl: null,
-    });
+    ).toEqual(defaults({ base: "origin/main", format: "json" }));
+    expect(parseCliArguments(["--base", "main", "--format", "sarif"])).toEqual(
+      defaults({ base: "main", format: "sarif" }),
+    );
+  });
+
+  it("parses the GitHub repository modes", () => {
+    expect(parseCliArguments(["--repo", "owner/name", "--pr", "42"])).toEqual(
+      defaults({ repo: "owner/name", pr: 42 }),
+    );
+    expect(
+      parseCliArguments([
+        "--repo",
+        "https://github.com/owner/name",
+        "--base",
+        "main",
+        "--head",
+        "feature",
+        "--lockfile",
+        "packages/app/package-lock.json",
+      ]),
+    ).toEqual(
+      defaults({
+        repo: "https://github.com/owner/name",
+        base: "main",
+        head: "feature",
+        lockfilePath: "packages/app/package-lock.json",
+      }),
+    );
+  });
+
+  it("parses a local lockfile pair with or without a baseline", () => {
+    expect(
+      parseCliArguments([
+        "--old-lockfile",
+        "old.json",
+        "--new-lockfile",
+        "head.json",
+        "--output",
+        "report.json",
+      ]),
+    ).toEqual(
+      defaults({
+        oldLockfilePath: "old.json",
+        newLockfilePath: "head.json",
+        outputPath: "report.json",
+      }),
+    );
+    expect(parseCliArguments(["--new-lockfile", "head.json"])).toEqual(
+      defaults({ newLockfilePath: "head.json" }),
+    );
   });
 
   it("parses an intelligence feed URL", () => {
@@ -46,17 +107,13 @@ describe("CLI options", () => {
     ).toMatchObject({ failOn: "none" });
   });
 
-  it("accepts help without inventing a base revision", () => {
-    expect(parseCliArguments(["--help"])).toEqual({
-      help: true,
-      base: null,
-      format: "text",
-      configPath: null,
-      failOn: "CRITICAL",
-      strict: false,
-      intelUrl: null,
-    });
-    expect(CLI_HELP).toContain("Usage: capdelta --base <ref>");
+  it("accepts help and version without a comparison mode", () => {
+    expect(parseCliArguments(["--help"])).toEqual(defaults({ help: true }));
+    expect(parseCliArguments(["--version"])).toEqual(
+      defaults({ version: true }),
+    );
+    expect(CLI_HELP).toContain("capdelta --repo <owner/name|url>");
+    expect(CLI_HELP).toContain("--version");
   });
 
   it.each([
@@ -66,7 +123,36 @@ describe("CLI options", () => {
       argv: ["--base", "main", "--base", "HEAD"],
       message: "--base may only be provided once",
     },
-    { argv: ["--format"], message: "--format must be text or json" },
+    { argv: ["--repo"], message: "--repo requires owner/name or a GitHub URL" },
+    { argv: ["--head"], message: "--head requires a Git ref" },
+    { argv: ["--pr"], message: "--pr requires a pull request number" },
+    { argv: ["--pr", "0"], message: "--pr must be a positive integer" },
+    { argv: ["--pr", "1.5"], message: "--pr must be a positive integer" },
+    { argv: ["--pr", "abc"], message: "--pr must be a positive integer" },
+    { argv: ["--output"], message: "--output requires a path" },
+    { argv: ["--old-lockfile"], message: "--old-lockfile requires a path" },
+    { argv: ["--new-lockfile", ""], message: "--new-lockfile requires a path" },
+    {
+      argv: ["--lockfile"],
+      message: "--lockfile requires a path",
+    },
+    {
+      argv: ["--lockfile", "/abs/package-lock.json"],
+      message: "--lockfile must be a normalized relative POSIX path",
+    },
+    {
+      argv: ["--lockfile", "packages/../package-lock.json"],
+      message: "--lockfile must be a normalized relative POSIX path",
+    },
+    {
+      argv: ["--lockfile", "a.json", "--lockfile", "b.json"],
+      message: "--lockfile may only be provided once",
+    },
+    { argv: ["--format"], message: "--format must be text, json, or sarif" },
+    {
+      argv: ["--format", "yaml"],
+      message: "--format must be text, json, or sarif",
+    },
     { argv: ["--config"], message: "--config requires a path" },
     { argv: ["--config", ""], message: "--config requires a path" },
     {
@@ -102,6 +188,53 @@ describe("CLI options", () => {
       message: "--intel-url may only be provided once",
     },
   ])("rejects invalid usage: $message", ({ argv, message }) => {
+    expect(() => parseCliArguments(argv)).toThrow(new CliUsageError(message));
+  });
+
+  it.each([
+    {
+      argv: ["--old-lockfile", "old.json"],
+      message: "--old-lockfile requires --new-lockfile",
+    },
+    {
+      argv: ["--new-lockfile", "head.json", "--base", "main"],
+      message:
+        "--base cannot be combined with --old-lockfile or --new-lockfile",
+    },
+    {
+      argv: ["--new-lockfile", "head.json", "--repo", "owner/name"],
+      message:
+        "--repo cannot be combined with --old-lockfile or --new-lockfile",
+    },
+    {
+      argv: [
+        "--new-lockfile",
+        "head.json",
+        "--repo",
+        "owner/name",
+        "--head",
+        "feature",
+      ],
+      message:
+        "--repo cannot be combined with --old-lockfile or --new-lockfile",
+    },
+    {
+      argv: ["--head", "feature"],
+      message: "--head requires --repo",
+    },
+    {
+      argv: ["--pr", "42"],
+      message: "--pr requires --repo",
+    },
+    {
+      argv: ["--repo", "owner/name", "--pr", "42", "--head", "feature"],
+      message: "--pr cannot be combined with --head",
+    },
+    {
+      argv: ["--repo", "owner/name", "--pr", "42", "--base", "main"],
+      message: "--pr cannot be combined with --base",
+    },
+  ])("rejects invalid combinations: $message", ({ argv, message }) => {
     expect(() => parseCliArguments(argv)).toThrow(new CliUsageError(message));
   });
 });

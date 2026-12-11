@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Drives the real bundled Action against a local GitHub API and artifact
-# stand-in, plus a real platform service for the intelligence states.
+# stand-in, plus a local mock intelligence server for the intelligence states.
 # Needs the network once, to fetch is-odd 3.0.0 and 3.0.1 metadata from the registry.
 set -eu
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -11,18 +11,17 @@ SERVICE_PORT="${ACTION_DRIVE_SERVICE_PORT:-$((PORT + 10))}"
 EVID="${CAPDELTA_VERIFY_EVIDENCE:-$HOME/.local/state/capdelta-verify}/$RUN_ID/action"
 B="$ROOT/dist"
 [ -f "$B/action/index.js" ] || { echo "action-drive: dist/action/index.js missing; run npm run build && npm run package:action" >&2; exit 1; }
-[ -f "$B/platform-cli.js" ] || { echo "action-drive: dist/platform-cli.js missing; run npm run build" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "action-drive: python3 is required" >&2; exit 1; }
 command -v curl >/dev/null 2>&1 || { echo "action-drive: curl is required" >&2; exit 1; }
 R="$(mktemp -d "${TMPDIR:-/tmp}/capdelta-verify-$RUN_ID-action-XXXXXX")"
 S="$(mktemp -d "${TMPDIR:-/tmp}/capdelta-verify-$RUN_ID-action-svc-XXXXXX")"
 W="$(mktemp -d "${TMPDIR:-/tmp}/capdelta-verify-$RUN_ID-action-work-XXXXXX")"
 mkdir -p "$EVID"
-PLATFORM_PID=""
+INTEL_PID=""
 FAKE_PID=""
 cleanup() {
   [ -n "$FAKE_PID" ] && kill -TERM "$FAKE_PID" 2>/dev/null
-  [ -n "$PLATFORM_PID" ] && kill -INT "$PLATFORM_PID" 2>/dev/null
+  [ -n "$INTEL_PID" ] && kill -INT "$INTEL_PID" 2>/dev/null
   rm -rf "$R" "$S" "$W"
 }
 trap cleanup EXIT
@@ -70,7 +69,9 @@ from urllib.parse import parse_qs, urlparse
 
 PORT = int(sys.argv[1])
 BASE_LOCK = sys.argv[2]
-PREFIX = sys.argv[3]
+HEAD_LOCK = sys.argv[3]
+HEAD_SHA = sys.argv[4]
+PREFIX = sys.argv[5]
 
 LOG = open(PREFIX + ".server.log", "a", buffering=1)
 
@@ -114,7 +115,9 @@ class Handler(BaseHTTPRequestHandler):
         if path.endswith("/pulls/1/files"):
             return self.send(200, [{"filename": "package-lock.json", "status": "modified"}])
         if "/contents/package-lock.json" in path:
-            data = open(BASE_LOCK, "rb").read()
+            ref = parse_qs(parsed.query).get("ref", [""])[0]
+            lock_path = HEAD_LOCK if ref == HEAD_SHA else BASE_LOCK
+            data = open(lock_path, "rb").read()
             return self.send(200, {"type": "file", "encoding": "base64", "size": len(data),
                                    "name": "package-lock.json", "path": "package-lock.json",
                                    "content": base64.b64encode(data).decode()})
@@ -146,28 +149,72 @@ class Handler(BaseHTTPRequestHandler):
 ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 PY
 
-OUT="$(node "$B/platform-cli.js" reviewer-token --name alice)"
-REVIEWER_TOKEN="$(printf '%s\n' "$OUT" | sed -n 1p)"
-printf '{ %s }\n' "$(printf '%s\n' "$OUT" | sed -n 2p)" > "$S/reviewers.json"
 DIGEST="$(cat "$S/digest")"
-cat > "$S/seed.mjs" <<JS
-import { JsonStore } from "$B/platform/json-store.js";
-import { FindingStore } from "$B/platform/intel/finding-store.js";
-import { createFinding } from "$B/platform/intel/finding.js";
-const store = new FindingStore(new JsonStore({ root: "$S/data" }));
-const finding = createFinding({ecosystem:"npm",name:"is-odd",version:"3.0.1",digest:"$DIGEST",analyzerVersion:"verify",ruleKey:"verify:drive",summary:"verify drive finding",severity:"CRITICAL",confidence:"medium",evidence:[{file:"index.js",line:1,excerpt:"x"}]}, new Date());
-await store.putIfAbsent(finding); console.log(finding.id);
+cat > "$S/intel-mock.mjs" <<'JS'
+import { createServer } from "node:http";
+
+const port = Number(process.argv[2]);
+const digest = process.argv[3];
+const verdicts = new Set(["suspected", "confirmed-malicious", "retracted"]);
+const finding = {
+  id: "verify-finding",
+  ecosystem: "npm",
+  name: "is-odd",
+  version: "3.0.1",
+  digest,
+};
+let verdict = "suspected";
+
+function send(response, status, body) {
+  const payload = JSON.stringify(body);
+  response.writeHead(status, {
+    "content-type": "application/json",
+    "content-length": Buffer.byteLength(payload),
+  });
+  response.end(payload);
+}
+
+createServer((request, response) => {
+  const url = new URL(request.url, "http://127.0.0.1");
+  if (request.method === "GET" && url.pathname === "/v1/findings") {
+    const matches =
+      url.searchParams.get("ecosystem") === "npm" &&
+      url.searchParams.get("digest") === digest;
+    send(response, 200, {
+      findings: matches ? [{ ...finding, verdict }] : [],
+    });
+    return;
+  }
+  if (request.method === "POST" && url.pathname === "/__verdict") {
+    let body = "";
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      const next = JSON.parse(body).verdict;
+      if (!verdicts.has(next)) {
+        send(response, 400, { error: "unknown verdict" });
+        return;
+      }
+      verdict = next;
+      send(response, 200, { verdict });
+    });
+    return;
+  }
+  send(response, 404, { error: "not found" });
+}).listen(port, "127.0.0.1", () => {
+  console.log(`intel mock listening on ${port}`);
+});
 JS
-FINDING_ID="$(node "$S/seed.mjs")"
-node "$B/platform-cli.js" serve --data "$S/data" --port "$SERVICE_PORT" --reviewers "$S/reviewers.json" > "$EVID/service.log" 2>&1 &
-PLATFORM_PID=$!
+node "$S/intel-mock.mjs" "$SERVICE_PORT" "$DIGEST" > "$EVID/service.log" 2>&1 &
+INTEL_PID=$!
 SERVICE_URL="http://127.0.0.1:$SERVICE_PORT"
 service_ready=0
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  curl -sf "$SERVICE_URL/v1/feed" >/dev/null 2>&1 && service_ready=1 && break
+  curl -sf "$SERVICE_URL/v1/findings" >/dev/null 2>&1 && service_ready=1 && break
   sleep 1
 done
-[ "$service_ready" = 1 ] || { echo "action-drive: platform service did not become ready; see $EVID/service.log" >&2; exit 1; }
+[ "$service_ready" = 1 ] || { echo "action-drive: mock intelligence server did not become ready; see $EVID/service.log" >&2; exit 1; }
 
 cat > "$EVID/event.json" <<EOF
 {"pull_request":{"number":1,"base":{"sha":"$BASE_SHA","repo":{"full_name":"acme/app"}},"head":{"sha":"$HEAD_SHA","ref":"feature/dep","repo":{"full_name":"acme/app"}}}}
@@ -183,12 +230,12 @@ PY
 
 fails=0
 
-transition() {
+set_verdict() {
   label=$1
-  body=$2
-  code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: Bearer $REVIEWER_TOKEN" \
-    -H 'content-type: application/json' -d "$body" "$SERVICE_URL/v1/findings/$FINDING_ID/transitions")
-  [ "$code" = 200 ] || { echo "action-drive: transition for $label returned $code" >&2; exit 1; }
+  verdict=$2
+  code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+    -d "{\"verdict\":\"$verdict\"}" "$SERVICE_URL/__verdict")
+  [ "$code" = 200 ] || { echo "action-drive: set_verdict $label returned $code" >&2; exit 1; }
 }
 
 output_value() {
@@ -231,7 +278,7 @@ run_case() {
   : > "$output"
   printf 'cd %s && GITHUB_EVENT_PATH=%s GITHUB_API_URL=http://127.0.0.1:%s INPUT_INTEL-URL=%s node %s\n' \
     "$R" "$EVID/event.json" "$port" "$intel_url" "$B/action/index.js" > "$EVID/$label.cmd"
-  python3 -I "$W/fake-github.py" "$port" "$R/lock-3.0.0.json" "$EVID/$label" > "$EVID/$label.server.out" 2>&1 &
+  python3 -I "$W/fake-github.py" "$port" "$R/lock-3.0.0.json" "$R/lock-3.0.1.json" "$HEAD_SHA" "$EVID/$label" > "$EVID/$label.server.out" 2>&1 &
   FAKE_PID=$!
   fake_ready=0
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -303,14 +350,13 @@ run_case() {
 }
 
 run_case summary-fallback "" "$PORT" 0 passed none yes
-transition intel-confirmed '{"to":"under-review","reason":"triage"}'
-transition intel-confirmed '{"to":"confirmed-malicious","reason":"verify","validation":{"method":"verify","evidenceRefs":[0]}}'
+set_verdict intel-confirmed confirmed-malicious
 run_case intel-confirmed "$SERVICE_URL" "$((PORT + 1))" 1 failed intel-confirmed-malicious yes
-transition intel-retracted '{"to":"retracted","reason":"verify retract"}'
+set_verdict intel-retracted retracted
 run_case intel-retracted "$SERVICE_URL" "$((PORT + 2))" 0 passed none yes
 
-kill -INT "$PLATFORM_PID" 2>/dev/null || true
-wait "$PLATFORM_PID" 2>/dev/null || true
-PLATFORM_PID=""
+kill -INT "$INTEL_PID" 2>/dev/null || true
+wait "$INTEL_PID" 2>/dev/null || true
+INTEL_PID=""
 echo "evidence: $EVID"
 [ "$fails" = 0 ]

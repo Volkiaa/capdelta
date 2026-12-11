@@ -375,6 +375,8 @@ describe("axios npm compromise (2026-03-31) reconstruction", () => {
         name: "plain-crypto-js",
         newVersion: "4.2.1",
       }) as unknown,
+      integrity:
+        "sha512-4hIzuzUVJZ5y9UzF2wNiqkC2SDjRZxaHOaQirl2S/j5OZQKD4G/yhEXuKPgrrWdIbPzZYbM3y6st1mX/YldOyQ==",
       failures: [
         expect.objectContaining({
           stage: "new-extraction",

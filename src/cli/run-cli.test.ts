@@ -353,9 +353,8 @@ describe("capdelta CLI", () => {
     const result = await spawnCli(process.cwd(), ["--help"]);
 
     expect(result).toMatchObject({ exitCode: 0, stderr: "" });
-    expect(result.stdout).toContain(
-      "Usage: capdelta --base <ref> [--format text|json]",
-    );
+    expect(result.stdout).toContain("capdelta --repo <owner/name|url>");
+    expect(result.stdout).toContain("--version");
     const packageJson = JSON.parse(
       await readFile(
         fileURLToPath(new URL("../../package.json", import.meta.url)),
@@ -495,7 +494,9 @@ describe("capdelta CLI", () => {
   it("returns stable usage and operational exit codes", async () => {
     const usage = await spawnCli(process.cwd(), []);
     expect(usage.exitCode).toBe(64);
-    expect(usage.stderr).toContain("--base <ref> is required");
+    expect(usage.stderr).toContain(
+      "one of --base, --repo, or --new-lockfile is required",
+    );
 
     const cwd = await createRepository(emptyLockfile("malformed"));
     try {
@@ -1296,6 +1297,395 @@ describe("capdelta CLI", () => {
       } finally {
         await rm(cwd, { recursive: true, force: true });
       }
+    });
+  });
+
+  it("prints the package version and exits 0", async () => {
+    const packageJson = JSON.parse(
+      await readFile(
+        fileURLToPath(new URL("../../package.json", import.meta.url)),
+        "utf8",
+      ),
+    ) as { version: string };
+    const result = await spawnCli(process.cwd(), ["--version"]);
+    expect(result).toEqual({
+      exitCode: 0,
+      stdout: `capdelta ${packageJson.version}\n`,
+      stderr: "",
+    });
+  });
+
+  it("diffs the lockfile named by --lockfile in Git mode", async () => {
+    const cwd = await createRepository(emptyLockfile("root-baseline"));
+    try {
+      const app = join(cwd, "packages", "app");
+      await mkdir(app, { recursive: true });
+      await writeLockfile(app, emptyLockfile("app-baseline"));
+      await git(cwd, "add", ".");
+      await git(cwd, "commit", "--quiet", "-m", "test: app baseline");
+      await writeLockfile(app, emptyLockfile("app-head"));
+
+      const result = await runInProcess(cwd, [
+        "--base",
+        "HEAD",
+        "--lockfile",
+        "packages/app/package-lock.json",
+        "--format",
+        "json",
+      ]);
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toBe("");
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        firstRun: false,
+        summary: { changedPackages: 0 },
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  describe("local lockfile pairs", () => {
+    async function withLockfiles<T>(
+      body: (cwd: string, oldPath: string, headPath: string) => Promise<T>,
+    ): Promise<T> {
+      const cwd = await mkdtemp(join(tmpdir(), "capdelta-cli-files-"));
+      try {
+        const oldPath = join(cwd, "old.json");
+        const headPath = join(cwd, "head.json");
+        await writeFile(
+          oldPath,
+          `${JSON.stringify(emptyLockfile("old-name"), null, 2)}\n`,
+          "utf8",
+        );
+        await writeFile(
+          headPath,
+          `${JSON.stringify(emptyLockfile("head-name"), null, 2)}\n`,
+          "utf8",
+        );
+        return await body(cwd, oldPath, headPath);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    }
+
+    it("treats --new-lockfile alone as first-run mode", async () => {
+      const cwd = await mkdtemp(join(tmpdir(), "capdelta-cli-first-run-"));
+      try {
+        await writeFile(
+          join(cwd, "head.json"),
+          `${JSON.stringify(emptyLockfile("first-run"), null, 2)}\n`,
+          "utf8",
+        );
+        const result = await runInProcess(cwd, [
+          "--new-lockfile",
+          "head.json",
+          "--format",
+          "json",
+        ]);
+        expect(result.exitCode).toBe(0);
+        expect(result.stderr).toBe("");
+        expect(JSON.parse(result.stdout)).toMatchObject({ firstRun: true });
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    });
+
+    it("compares two local lockfiles without Git", async () => {
+      await withLockfiles(async (cwd) => {
+        const result = await runInProcess(cwd, [
+          "--old-lockfile",
+          "old.json",
+          "--new-lockfile",
+          "head.json",
+          "--format",
+          "json",
+        ]);
+        expect(result.exitCode).toBe(0);
+        expect(result.stderr).toBe("");
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          firstRun: false,
+          summary: { changedPackages: 0 },
+        });
+      });
+    });
+
+    it("reads --config from a local file", async () => {
+      await withLockfiles(async (cwd) => {
+        await writeFile(
+          join(cwd, "policy.yml"),
+          "allowlist:\n  - package: x\n",
+          "utf8",
+        );
+        const result = await runInProcess(cwd, [
+          "--old-lockfile",
+          "old.json",
+          "--new-lockfile",
+          "head.json",
+          "--config",
+          "policy.yml",
+        ]);
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toContain("config policy.yml is invalid");
+      });
+    });
+
+    it("fails loudly when an explicit local config is missing", async () => {
+      await withLockfiles(async (cwd) => {
+        const result = await runInProcess(cwd, [
+          "--old-lockfile",
+          "old.json",
+          "--new-lockfile",
+          "head.json",
+          "--config",
+          "missing.yml",
+        ]);
+        expect(result.exitCode).toBe(64);
+        expect(result.stderr).toContain("config missing.yml does not exist");
+      });
+    });
+
+    it("writes the report to --output instead of stdout", async () => {
+      await withLockfiles(async (cwd) => {
+        const result = await runInProcess(cwd, [
+          "--old-lockfile",
+          "old.json",
+          "--new-lockfile",
+          "head.json",
+          "--format",
+          "json",
+          "--output",
+          "report.json",
+        ]);
+        expect(result.stdout).toBe("");
+        expect(result.stderr).toBe("");
+        expect(result.exitCode).toBe(0);
+        const written = JSON.parse(
+          await readFile(join(cwd, "report.json"), "utf8"),
+        ) as { schemaVersion: number };
+        expect(written.schemaVersion).toBe(5);
+      });
+    });
+
+    it("fails operationally when --output cannot be written", async () => {
+      await withLockfiles(async (cwd) => {
+        const result = await runInProcess(cwd, [
+          "--old-lockfile",
+          "old.json",
+          "--new-lockfile",
+          "head.json",
+          "--format",
+          "json",
+          "--output",
+          "missing/report.json",
+        ]);
+        expect(result.exitCode).toBe(1);
+        expect(result.stdout).toBe("");
+        expect(result.stderr).toContain(
+          "cannot write the report to missing/report.json",
+        );
+      });
+    });
+
+    it("renders SARIF for the selected lockfile path", async () => {
+      await withLockfiles(async (cwd) => {
+        const result = await runInProcess(cwd, [
+          "--old-lockfile",
+          "old.json",
+          "--new-lockfile",
+          "head.json",
+          "--lockfile",
+          "packages/app/package-lock.json",
+          "--format",
+          "sarif",
+        ]);
+        expect(result.exitCode).toBe(0);
+        expect(result.stderr).toBe("");
+        const sarif = JSON.parse(result.stdout) as {
+          version: string;
+          runs: { tool: { driver: { name: string } } }[];
+        };
+        expect(sarif.version).toBe("2.1.0");
+        expect(sarif.runs[0]?.tool.driver.name).toBe("capdelta");
+      });
+    });
+  });
+
+  describe("--repo", () => {
+    const BASE_SHA = "a".repeat(40);
+    const HEAD_SHA = "b".repeat(40);
+    const BASE_LOCKFILE = `${JSON.stringify(emptyLockfile("base-name"), null, 2)}\n`;
+    const HEAD_LOCKFILE = `${JSON.stringify(emptyLockfile("head-name"), null, 2)}\n`;
+
+    function apiResponse(body: unknown, status = 200): Response {
+      return new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    }
+
+    function pullRequestResponse(): Response {
+      return apiResponse({
+        base: { sha: BASE_SHA },
+        head: {
+          sha: HEAD_SHA,
+          repo: { name: "name", owner: { login: "owner" } },
+        },
+      });
+    }
+
+    function contentsResponse(text: string): Response {
+      return apiResponse({
+        type: "file",
+        encoding: "base64",
+        size: Buffer.byteLength(text),
+        content: Buffer.from(text, "utf8").toString("base64"),
+      });
+    }
+
+    function lockfileContents(url: URL): Response {
+      return contentsResponse(
+        url.searchParams.get("ref") === BASE_SHA
+          ? BASE_LOCKFILE
+          : HEAD_LOCKFILE,
+      );
+    }
+
+    async function withScratchCwd<T>(
+      body: (cwd: string) => Promise<T>,
+    ): Promise<T> {
+      const cwd = await mkdtemp(join(tmpdir(), "capdelta-cli-repo-"));
+      try {
+        return await body(cwd);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    }
+
+    it("analyzes a pull request through the GitHub API", async () => {
+      const requests: string[] = [];
+      const fetchImpl: typeof fetch = (input) => {
+        const url = new URL(
+          input instanceof Request ? input.url : input.toString(),
+        );
+        requests.push(url.pathname);
+        if (url.pathname === "/repos/owner/name/pulls/7") {
+          return Promise.resolve(pullRequestResponse());
+        }
+        if (url.pathname === "/repos/owner/name/pulls/7/files") {
+          return Promise.resolve(
+            apiResponse([{ filename: "package-lock.json" }]),
+          );
+        }
+        if (url.pathname.endsWith("/contents/package-lock.json")) {
+          return Promise.resolve(lockfileContents(url));
+        }
+        return Promise.resolve(new Response("not found", { status: 404 }));
+      };
+
+      await withScratchCwd(async (cwd) => {
+        const result = await runInProcess(
+          cwd,
+          ["--repo", "owner/name", "--pr", "7", "--format", "json"],
+          fetchImpl,
+        );
+        expect(result.exitCode).toBe(0);
+        expect(result.stderr).toBe("");
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          firstRun: false,
+          summary: { changedPackages: 0, analyzedPackages: 0 },
+        });
+        expect(requests).toContain("/repos/owner/name/pulls/7/files");
+      });
+    });
+
+    it("takes the no-op path when the pull request does not touch the lockfile", async () => {
+      const requests: string[] = [];
+      const fetchImpl: typeof fetch = (input) => {
+        const url = new URL(
+          input instanceof Request ? input.url : input.toString(),
+        );
+        requests.push(url.pathname);
+        return Promise.resolve(
+          url.pathname === "/repos/owner/name/pulls/7"
+            ? pullRequestResponse()
+            : apiResponse([{ filename: "README.md" }]),
+        );
+      };
+
+      await withScratchCwd(async (cwd) => {
+        const result = await runInProcess(
+          cwd,
+          ["--repo", "owner/name", "--pr", "7"],
+          fetchImpl,
+        );
+        expect(result).toMatchObject({ exitCode: 0, stdout: "", stderr: "" });
+        expect(requests.filter((path) => path.includes("/contents/"))).toEqual(
+          [],
+        );
+      });
+    });
+
+    it("analyzes a base and head branch pair", async () => {
+      const requests: string[] = [];
+      const fetchImpl: typeof fetch = (input) => {
+        const url = new URL(
+          input instanceof Request ? input.url : input.toString(),
+        );
+        requests.push(url.pathname);
+        if (url.pathname === "/repos/owner/name/commits/main") {
+          return Promise.resolve(apiResponse({ sha: BASE_SHA }));
+        }
+        if (url.pathname === "/repos/owner/name/commits/feature") {
+          return Promise.resolve(apiResponse({ sha: HEAD_SHA }));
+        }
+        if (url.pathname.endsWith("/contents/package-lock.json")) {
+          return Promise.resolve(lockfileContents(url));
+        }
+        return Promise.resolve(new Response("not found", { status: 404 }));
+      };
+
+      await withScratchCwd(async (cwd) => {
+        const result = await runInProcess(
+          cwd,
+          [
+            "--repo",
+            "owner/name",
+            "--base",
+            "main",
+            "--head",
+            "feature",
+            "--format",
+            "json",
+          ],
+          fetchImpl,
+        );
+        expect(result.exitCode).toBe(0);
+        expect(result.stderr).toBe("");
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          summary: { changedPackages: 0 },
+        });
+        expect(requests).not.toContain("/repos/owner/name");
+        expect(requests.some((path) => path.includes("/pulls/"))).toBe(false);
+      });
+    });
+
+    it("fails with the GITHUB_TOKEN hint on a rate-limit refusal", async () => {
+      const fetchImpl: typeof fetch = () =>
+        Promise.resolve(
+          apiResponse({ message: "API rate limit exceeded" }, 403),
+        );
+
+      await withScratchCwd(async (cwd) => {
+        const result = await runInProcess(
+          cwd,
+          ["--repo", "owner/name", "--pr", "7"],
+          fetchImpl,
+        );
+        expect(result.exitCode).toBe(1);
+        expect(result.stdout).toBe("");
+        expect(result.stderr).toContain("GITHUB_TOKEN");
+        expect(result.stderr).toContain("403");
+      });
     });
   });
 });

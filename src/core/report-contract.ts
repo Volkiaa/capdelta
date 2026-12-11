@@ -171,6 +171,11 @@ export type JsonRunPackage =
         ...JsonReportAnalysisIssue[],
       ];
       /**
+       * The exact lockfile SRI of the unanalyzed artifact, so a reviewer can
+       * paste a reviewed exception without retyping it (ADR-017).
+       */
+      integrity?: string;
+      /**
        * ADR-017: present when every severity-bearing failure is a reviewed
        * exception. The failures keep their severity and stay in the report;
        * the package adds nothing to `gateSeverity`.

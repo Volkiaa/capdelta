@@ -272,6 +272,45 @@ describe("runAction", () => {
     ]);
   });
 
+  it("scopes the artifact and comment to a nested lockfile", async () => {
+    const lockfilePath = "packages/web/package-lock.json";
+    const runtime = adapters();
+    vi.mocked(runtime.listChangedFiles).mockResolvedValue([lockfilePath]);
+    await runAction({ ...inputs, lockfilePath }, context, runtime);
+
+    const artifactName = vi.mocked(runtime.uploadJson).mock.calls[0]?.[0] ?? "";
+    expect(artifactName).toMatch(
+      /^capdelta-report-packages-web-package-lock-json-[0-9a-f]{8}$/u,
+    );
+    expect(Array.from(artifactName).length).toBeLessThanOrEqual(80);
+    const body =
+      vi.mocked(runtime.comments.createComment).mock.calls[0]?.[0].body ?? "";
+    expect(body.split("\n")[0]).toMatch(
+      /^<!-- capdelta:capability-report:v2:packages-web-package-lock-json-[0-9a-f]{8} -->$/u,
+    );
+    const artifactLine = body
+      .split("\n")
+      .find((line) => line.includes("workflow artifact"));
+    expect(artifactLine).toContain(artifactName.slice(-8));
+  });
+
+  it("reports a strict failure in the status output", async () => {
+    const runtime = adapters(
+      unavailableRun([fetchFailure("integrity-mismatch")]),
+    );
+    const outcome = await runAction(
+      { ...inputs, failOn: "none", strict: true },
+      context,
+      runtime,
+    );
+    expect(outcome).toMatchObject({
+      gate: { fail: false },
+      strictFailure: true,
+    });
+    expect(runtime.setOutput).toHaveBeenCalledWith("status", "failed");
+    expect(runtime.setOutput).toHaveBeenCalledWith("strict-failed", "true");
+  });
+
   it("uses a missing base lockfile as first-run mode", async () => {
     const runtime = adapters(emptyRun(true));
     vi.mocked(runtime.contents.getContent).mockResolvedValue({

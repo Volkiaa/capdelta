@@ -14,16 +14,21 @@ import {
 } from "./finding-guidance.js";
 import {
   MAX_IDENTITY_CHARS,
+  MAX_VALUE_CHARS,
   buildReport,
   buildRunReport,
   truncate,
 } from "./report-builder.js";
-import { isUnanalyzableIssue } from "./run-severity.js";
+import {
+  isUnanalyzableIssue,
+  EXCEPTABLE_UNANALYZABLE_KINDS,
+} from "./run-severity.js";
 import type {
   JsonReport,
   JsonReportAnalysisIssue,
   JsonReportFinding,
   JsonReportLockfileFinding,
+  JsonRunPackage,
   JsonRunReport,
   ReportEvidence,
   ReportPackage,
@@ -66,6 +71,10 @@ const SEVERITIES: readonly FindingSeverity[] = [
   "LOW",
   "INFO",
 ];
+
+const EXCEPTABLE_UNANALYZABLE_KIND_SET = new Set<string>(
+  EXCEPTABLE_UNANALYZABLE_KINDS,
+);
 
 /** Stable machine-readable report. JSON.stringify performs JSON escaping. */
 export function renderJsonReport(result: CapabilityDiffResult): string {
@@ -214,6 +223,7 @@ export function formatTextRunReport(report: JsonRunReport): string {
       // ADR-017
       lines.push(`reviewed exception: ${quote(item.exception.reason)}`);
     }
+    lines.push(...exceptionSnippet(item));
   }
 
   if (report.lockfileFindings.length > 0) {
@@ -242,6 +252,29 @@ export function formatTextRunReport(report: JsonRunReport): string {
   }
 
   return `${lines.join("\n")}\n`;
+}
+
+function exceptionSnippet(
+  item: Extract<JsonRunPackage, { status: "unavailable" }>,
+): string[] {
+  if (item.exception !== undefined || item.integrity === undefined) return [];
+  // A reviewed exception binds package, version, and integrity to one artifact,
+  // so only a new-side failure matches the identity this report carries.
+  const failure = item.failures.find(
+    (issue) =>
+      issue.side === "new" && EXCEPTABLE_UNANALYZABLE_KIND_SET.has(issue.kind),
+  );
+  if (failure === undefined) return [];
+  return [
+    "",
+    "Ready-to-paste .capdelta.yml exception:",
+    "unanalyzable:",
+    `  - package: ${quote(truncate(item.package.name, MAX_IDENTITY_CHARS))}`,
+    `    version: ${quote(truncate(item.package.newVersion, MAX_IDENTITY_CHARS))}`,
+    `    integrity: ${quote(truncate(item.integrity, MAX_VALUE_CHARS))}`,
+    `    kind: ${quote(truncate(failure.kind, MAX_IDENTITY_CHARS))}`,
+    `    justification: ${quote("<explain why this artifact was reviewed>")}`,
+  ];
 }
 
 function summaryLine(report: JsonReport): string {
