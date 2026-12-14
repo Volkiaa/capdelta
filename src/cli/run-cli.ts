@@ -384,7 +384,10 @@ async function deliverReport(
     return;
   }
   try {
-    await writeFile(resolve(runtime.cwd, args.outputPath), text, "utf8");
+    await writeFile(resolve(runtime.cwd, args.outputPath), text, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
   } catch (error: unknown) {
     throw new CliOperationalError(
       `cannot write the report to ${args.outputPath}`,

@@ -1161,10 +1161,7 @@ describe("capdelta CLI", () => {
   });
 
   it("rejects an invalid threshold before reading Git or the network", async () => {
-    const missingCwd = join(
-      tmpdir(),
-      `capdelta-missing-${String(process.pid)}`,
-    );
+    const missingCwd = join(process.cwd(), "capdelta-nonexistent-cwd");
     const unreachable: typeof fetch = () => {
       throw new Error("network must not be reached");
     };
