@@ -64,7 +64,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: Volkiaa/capdelta@v0
+      - uses: Volkiaa/capdelta@a8edaf8bd6d0bc5787833c29e0f3d5cb4292116f # v0.1.0
         with:
           github-token: ${{ github.token }}
           fail-on: CRITICAL
