@@ -1,0 +1,142 @@
+{
+  "malicious:synthetic:axios-2026/attack": {
+    "gateSeverity": {
+      "CRITICAL": 1,
+      "HIGH": 0,
+      "MEDIUM": 0,
+      "LOW": 2,
+      "INFO": 0
+    },
+    "incomplete": false
+  },
+  "malicious:synthetic:shai-hulud-2025/attack": {
+    "gateSeverity": {
+      "CRITICAL": 4,
+      "HIGH": 1,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false
+  },
+  "malicious:synthetic:shai-hulud-2-2025/attack": {
+    "gateSeverity": {
+      "CRITICAL": 4,
+      "HIGH": 0,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false
+  },
+  "malicious:synthetic:layout-evasion/attack": {
+    "gateSeverity": {
+      "CRITICAL": 1,
+      "HIGH": 0,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false
+  },
+  "malicious:synthetic:mode-evasion/attack": {
+    "gateSeverity": {
+      "CRITICAL": 3,
+      "HIGH": 0,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false
+  },
+  "malicious:synthetic:manifest-directory/attack": {
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 0,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": true
+  },
+  "malicious:synthetic:old-side-unanalyzable/attack": {
+    "gateSeverity": {
+      "CRITICAL": 1,
+      "HIGH": 0,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": true
+  },
+  "malicious:synthetic:template-boundary/attack": {
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 3,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false
+  },
+  "malicious:synthetic:escaped-url/attack": {
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 2,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false
+  },
+  "malicious:synthetic:underscore-label/attack": {
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 1,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false
+  },
+  "malicious:synthetic:file-kinds/attack": {
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 1,
+      "MEDIUM": 0,
+      "LOW": 1,
+      "INFO": 0
+    },
+    "incomplete": false
+  },
+  "malicious:synthetic:ipv4-octal-hex/attack": {
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 1,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false
+  },
+  "malicious:synthetic:net-existing/attack": {
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 1,
+      "MEDIUM": 1,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false
+  },
+  "malicious:synthetic:fs-read-existing/attack": {
+    "gateSeverity": {
+      "CRITICAL": 0,
+      "HIGH": 1,
+      "MEDIUM": 0,
+      "LOW": 0,
+      "INFO": 0
+    },
+    "incomplete": false
+  }
+}
