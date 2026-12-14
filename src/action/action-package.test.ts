@@ -38,7 +38,7 @@ describe("Action package", () => {
     // ADR-015
     expect(workflow).toContain("config-path: .capdelta.yml");
     expect(workflow).toContain(
-      "Volkiaa/capdelta@2535ee0940e25530a8aa7de23af17467727bb00e",
+      "Volkiaa/capdelta@a8edaf8bd6d0bc5787833c29e0f3d5cb4292116f # v0.1.0",
     );
     expect(workflow).not.toContain("uses: ./");
     await expect(
