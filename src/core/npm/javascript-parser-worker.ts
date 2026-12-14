@@ -22,13 +22,17 @@ function analyze(request: ParserRequest): ParserResponse {
     const resolver = new BindingResolver(ast, stripped.source);
     return {
       ok: true,
-      detections: detectCapabilities(resolver, request.source),
+      detections: detectCapabilities(
+        resolver,
+        stripped.transformed ? stripped.source : request.source,
+      ),
       comments,
       stringRanges: resolver.stringRanges,
       cookedStrings: resolver.cookedStrings,
       ...(resolver.topLevelLoop === undefined
         ? {}
         : { topLevelLoop: resolver.topLevelLoop }),
+      ...(stripped.transformed ? { transformedSource: stripped.source } : {}),
     };
   } catch (error: unknown) {
     const located = error as { loc?: { line?: unknown }; pos?: unknown };
@@ -47,45 +51,46 @@ function analyze(request: ParserRequest): ParserResponse {
 }
 
 type StrippedSource =
-  { ok: true; source: string } | { ok: false; failure: ParserFailure };
+  | { ok: true; source: string; transformed: boolean }
+  | { ok: false; failure: ParserFailure };
 
 /**
  * Strip-only mode replaces each type with whitespace, so the stripped code has
  * the same length and line breaks as the source. A different length would move
- * every later offset, so it is rejected rather than parsed.
+ * every later offset, so it falls back to the transform mode, whose offsets are
+ * reported back through `transformedSource`.
  */
 function stripTypeScript(request: ParserRequest): StrippedSource {
   if (request.language !== "typescript") {
-    return { ok: true, source: request.source };
+    return { ok: true, source: request.source, transformed: false };
   }
-  let stripped: string;
+  let stripFailure: string;
   try {
-    stripped = transformSync(request.source, { mode: "strip-only" }).code;
+    const stripped = transformSync(request.source, { mode: "strip-only" }).code;
+    if (stripped.length === request.source.length) {
+      return { ok: true, source: stripped, transformed: false };
+    }
+    stripFailure = `stripping changed the source length from ${String(request.source.length)} to ${String(stripped.length)}`;
   } catch (error: unknown) {
+    stripFailure = stripErrorDetail(error);
+  }
+  try {
+    const transformed = transformSync(request.source, {
+      mode: "transform",
+    }).code;
+    return { ok: true, source: transformed, transformed: true };
+  } catch {
     return {
       ok: false,
       failure: {
         ok: false,
         reason: "unsupported-typescript",
-        detail: stripErrorDetail(error),
+        detail: stripFailure,
         line: 1,
         snippet: sourceLine(request.source, 1),
       },
     };
   }
-  if (stripped.length !== request.source.length) {
-    return {
-      ok: false,
-      failure: {
-        ok: false,
-        reason: "unsupported-typescript",
-        detail: `stripping changed the source length from ${String(request.source.length)} to ${String(stripped.length)}`,
-        line: 1,
-        snippet: sourceLine(request.source, 1),
-      },
-    };
-  }
-  return { ok: true, source: stripped };
 }
 
 interface NodeVisit {
@@ -117,7 +122,7 @@ function detectCapabilities(
     filesystem: [],
   };
   for (const visit of resolver.visits) {
-    detectDynamicModule(visit.node, source, buckets.dynamicModule);
+    detectDynamicModule(visit, resolver, source, buckets.dynamicModule);
     detectProcess(visit.node, source, buckets.process);
     detectNetwork(visit, resolver, source, buckets.network);
     detectNative(visit, resolver, source, buckets.native);
@@ -137,11 +142,31 @@ function detectCapabilities(
 }
 
 function detectDynamicModule(
-  node: Node,
+  visit: NodeVisit,
+  resolver: BindingResolver,
   source: string,
   output: ParserDetection[],
 ): void {
-  if (isDynamicModuleLoad(node)) output.push(evidence("UNKNOWN", node, source));
+  const { node, scope } = visit;
+  if (isDynamicModuleLoad(node)) {
+    output.push(evidence("UNKNOWN", node, source));
+    return;
+  }
+  if (node.type !== "CallExpression") return;
+  const callee = asRecord(asRecord(node)?.callee);
+  const binding = resolver.resolveExpression(callee, scope);
+  if (
+    isResolved(binding) &&
+    binding.module === "module" &&
+    binding.member === "createRequire"
+  ) {
+    output.push(evidence("UNKNOWN", node, source));
+    return;
+  }
+  const member = unshadowedMember(callee, resolver, scope);
+  if (member?.object === "module" && member.member === "require") {
+    output.push(evidence("UNKNOWN", node, source));
+  }
 }
 
 function detectProcess(
@@ -166,27 +191,44 @@ function detectNetwork(
     output.push(evidence("NET", node, source));
     return;
   }
-  const record = asRecord(node);
-  if (node.type === "CallExpression") {
-    const callee = asRecord(record?.callee);
-    if (
-      callee?.type === "Identifier" &&
-      callee.name === "fetch" &&
-      resolver.lookup("fetch", scope) === undefined
-    ) {
-      output.push(evidence("NET", node, source));
-    }
+  const callee = asRecord(asRecord(node)?.callee);
+  if (
+    (node.type === "CallExpression" &&
+      isNetworkCall(callee, resolver, scope)) ||
+    (node.type === "NewExpression" &&
+      isNetworkConstruction(callee, resolver, scope))
+  ) {
+    output.push(evidence("NET", node, source));
   }
-  if (node.type === "NewExpression") {
-    const callee = asRecord(record?.callee);
-    if (
-      callee?.type === "Identifier" &&
-      callee.name === "WebSocket" &&
-      resolver.lookup("WebSocket", scope) === undefined
-    ) {
-      output.push(evidence("NET", node, source));
-    }
-  }
+}
+
+function isNetworkCall(
+  callee: Record<string, unknown> | null,
+  resolver: BindingResolver,
+  scope: Scope | null,
+): boolean {
+  if (unshadowedName(callee, resolver, scope) === "fetch") return true;
+  const member = unshadowedMember(callee, resolver, scope);
+  if (member === null) return false;
+  return (
+    (GLOBAL_OBJECTS.has(member.object) && member.member === "fetch") ||
+    (member.object === "navigator" && member.member === "sendBeacon")
+  );
+}
+
+function isNetworkConstruction(
+  callee: Record<string, unknown> | null,
+  resolver: BindingResolver,
+  scope: Scope | null,
+): boolean {
+  const name = unshadowedName(callee, resolver, scope);
+  if (name === "WebSocket" || name === "XMLHttpRequest") return true;
+  const member = unshadowedMember(callee, resolver, scope);
+  return (
+    member !== null &&
+    GLOBAL_OBJECTS.has(member.object) &&
+    member.member === "WebSocket"
+  );
 }
 
 function detectNative(
@@ -215,7 +257,9 @@ function detectNative(
   } else if (
     object?.type === "Identifier" &&
     object.name === "process" &&
-    member === "dlopen" &&
+    (member === "dlopen" ||
+      member === "binding" ||
+      member === "_linkedBinding") &&
     resolver.lookup("process", scope) === undefined
   ) {
     output.push(evidence("NATIVE", node, source));
@@ -229,30 +273,34 @@ function detectDynamicCode(
   output: ParserDetection[],
 ): void {
   const { node, scope } = visit;
-  if (literalModuleLoad(node) === "vm") {
+  const moduleName = literalModuleLoad(node);
+  if (moduleName === "vm") {
+    output.push(evidence("DYNAMIC_CODE", node, source));
+    return;
+  }
+  if (moduleName?.startsWith("data:") === true) {
     output.push(evidence("DYNAMIC_CODE", node, source));
     return;
   }
   const record = asRecord(node);
-  if (node.type === "CallExpression") {
-    const callee = asRecord(record?.callee);
-    if (
-      callee?.type === "Identifier" &&
-      callee.name === "eval" &&
-      resolver.lookup("eval", scope) === undefined
-    ) {
-      output.push(evidence("DYNAMIC_CODE", node, source));
-    }
+  if (node.type !== "CallExpression" && node.type !== "NewExpression") return;
+  const callee = asRecord(record?.callee);
+  const name = unshadowedName(callee, resolver, scope);
+  if (
+    name === "Function" ||
+    (name === "eval" && node.type === "CallExpression")
+  ) {
+    output.push(evidence("DYNAMIC_CODE", node, source));
+    return;
   }
-  if (node.type === "NewExpression") {
-    const callee = asRecord(record?.callee);
-    if (
-      callee?.type === "Identifier" &&
-      callee.name === "Function" &&
-      resolver.lookup("Function", scope) === undefined
-    ) {
-      output.push(evidence("DYNAMIC_CODE", node, source));
-    }
+  const member = unshadowedMember(callee, resolver, scope);
+  if (
+    node.type === "CallExpression" &&
+    member !== null &&
+    member.member === "eval" &&
+    (member.object === "globalThis" || member.object === "window")
+  ) {
+    output.push(evidence("DYNAMIC_CODE", node, source));
   }
 }
 
@@ -288,7 +336,7 @@ function detectFilesystem(
   const binding = resolver.resolveExpression(asRecord(node)?.callee, scope);
   if (
     isResolved(binding) &&
-    binding.module === "fs" &&
+    FS_MODULES.has(binding.module) &&
     binding.member !== null &&
     FS_READ_MEMBERS.has(binding.member)
   ) {
@@ -297,7 +345,7 @@ function detectFilesystem(
       output.push(evidence("FS_SENSITIVE", node, source));
   } else if (
     isResolved(binding) &&
-    binding.module === "fs" &&
+    FS_MODULES.has(binding.module) &&
     binding.member !== null &&
     FS_WRITE_MEMBERS.has(binding.member)
   ) {
@@ -309,7 +357,16 @@ function detectFilesystem(
   }
 }
 
-const NETWORK_MODULES = new Set(["http", "https", "net", "tls", "dgram"]);
+const NETWORK_MODULES = new Set([
+  "http",
+  "http2",
+  "https",
+  "net",
+  "tls",
+  "dgram",
+]);
+const FS_MODULES = new Set(["fs", "fs/promises"]);
+const GLOBAL_OBJECTS = new Set(["globalThis", "window", "self"]);
 const FS_READ_MEMBERS = new Set([
   "access",
   "accessSync",
@@ -317,6 +374,7 @@ const FS_READ_MEMBERS = new Set([
   "existsSync",
   "lstat",
   "lstatSync",
+  "open",
   "read",
   "readFile",
   "readFileSync",
@@ -440,8 +498,13 @@ class BindingResolver {
     }
     const object = this.resolveExpression(node.object, scope);
     const property = identifierName(node.property);
-    if (isResolved(object) && object.member === null && property !== null) {
-      return { module: object.module, member: property, depth: object.depth };
+    if (isResolved(object) && property !== null) {
+      if (object.member === null) {
+        return { module: object.module, member: property, depth: object.depth };
+      }
+      if (object.module === "fs" && object.member === "promises") {
+        return moduleMember(object, property);
+      }
     }
     return isKnownBinding(object) ? { unknownFromKnownApi: true } : undefined;
   }
@@ -567,10 +630,20 @@ function directModuleExpression(value: unknown): ResolvedBinding | null {
   if (node.type === "MemberExpression" && node.computed !== true) {
     const object = directModuleExpression(node.object);
     const member = identifierName(node.property);
-    if (object !== null && member !== null)
-      return { module: object.module, member, depth: 0 };
+    if (object === null || member === null) return null;
+    return moduleMember(object, member);
   }
   return null;
+}
+
+function moduleMember(
+  object: ResolvedBinding,
+  member: string,
+): ResolvedBinding {
+  if (object.module === "fs" && object.member === "promises") {
+    return { module: "fs/promises", member, depth: object.depth };
+  }
+  return { module: object.module, member, depth: 0 };
 }
 
 function declarePattern(scope: Scope, value: unknown, binding: Binding): void {
@@ -716,6 +789,34 @@ function identifierName(value: unknown): string | null {
     : null;
 }
 
+function unshadowedName(
+  value: unknown,
+  resolver: BindingResolver,
+  scope: Scope | null,
+): string | null {
+  const name = identifierName(value);
+  if (name === null || resolver.lookup(name, scope) !== undefined) return null;
+  return name;
+}
+
+interface UnshadowedMember {
+  object: string;
+  member: string;
+}
+
+function unshadowedMember(
+  value: unknown,
+  resolver: BindingResolver,
+  scope: Scope | null,
+): UnshadowedMember | null {
+  const record = asRecord(value);
+  if (record?.type !== "MemberExpression" || record.computed === true)
+    return null;
+  const object = unshadowedName(record.object, resolver, scope);
+  const member = identifierName(record.property);
+  return object === null || member === null ? null : { object, member };
+}
+
 function memberName(member: Record<string, unknown> | null): string | null {
   if (member === null) return null;
   return member.computed === true
@@ -774,16 +875,16 @@ function isSensitivePathFragment(value: string): boolean {
 }
 
 function literalModuleLoad(node: Node): string | null {
-  const record = node as unknown as Record<string, unknown>;
+  const record = asRecord(node);
   if (node.type === "ImportDeclaration") {
-    return normalizedModule(stringLiteral(record.source));
+    return normalizedModule(stringLiteral(record?.source));
   }
   if (node.type === "ImportExpression") {
-    return normalizedModule(stringLiteral(record.source));
+    return normalizedModule(stringLiteral(record?.source));
   }
   if (node.type !== "CallExpression") return null;
-  const callee = asRecord(record.callee);
-  const args = record.arguments;
+  const callee = asRecord(record?.callee);
+  const args = record?.arguments;
   if (
     callee?.type !== "Identifier" ||
     callee.name !== "require" ||
@@ -812,11 +913,13 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 function isDynamicModuleLoad(node: Node): boolean {
-  const record = node as unknown as Record<string, unknown>;
-  if (node.type === "ImportExpression") return !isStringLiteral(record.source);
+  const record = asRecord(node);
+  if (node.type === "ImportExpression") {
+    return !isStringLiteral(record?.source);
+  }
   if (node.type !== "CallExpression") return false;
-  const callee = record.callee as Record<string, unknown> | undefined;
-  const args = record.arguments;
+  const callee = asRecord(record?.callee);
+  const args = record?.arguments;
   return (
     callee?.type === "Identifier" &&
     callee.name === "require" &&

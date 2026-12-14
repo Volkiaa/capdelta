@@ -91,6 +91,7 @@ interface ParsedSarif {
         level: string;
         message: Record<string, string>;
         locations: unknown[];
+        suppressions?: readonly { kind: string; justification: string }[];
         properties: Record<string, unknown>;
       }[];
     },
@@ -516,6 +517,12 @@ describe("renderSarifReport", () => {
     expect(sarif.runs[0].results[0]).toMatchObject({
       ruleId: "CAPDELTA-EXPANDED-SIZE-LIMIT",
       level: "error",
+      suppressions: [
+        {
+          kind: "inSource",
+          justification: "[version 2.0.0] reviewed oversized fixture",
+        },
+      ],
       properties: {
         suppression: "[version 2.0.0] reviewed oversized fixture",
       },
@@ -523,6 +530,77 @@ describe("renderSarifReport", () => {
     expect(sarif.runs[0].results[0]?.message.text).toContain(
       "Suppressed ([version 2.0.0] reviewed oversized fixture)",
     );
+  });
+
+  it("emits standard SARIF suppressions for allowlisted capability and signal findings", () => {
+    const diff: CapabilityDiffResult = {
+      baseline: null,
+      subject: { ecosystem: "npm", name: "beacon", version: "2.0.0" },
+      newPackage: true,
+      findings: [
+        {
+          severity: "LOW",
+          change: "added",
+          capability: {
+            kind: "FS_READ",
+            location: { kind: "runtime" },
+            evidence: [
+              { file: "index.js", line: 3, snippet: "readFileSync(file)" },
+            ],
+          },
+          previous: null,
+          suppression: { reason: "reviewed config reader" },
+        },
+      ],
+      signalFindings: [
+        {
+          kind: "new-external-endpoint",
+          severity: "HIGH",
+          change: "added",
+          detail: "new external domain beacon.example",
+          evidence: [{ file: "index.js", line: 5, snippet: "fetch(url)" }],
+          suppression: { reason: "reviewed telemetry endpoint" },
+        },
+      ],
+      diagnostics: [],
+    };
+    const run: CapabilityAnalysisRun = {
+      firstRun: false,
+      summary: { changed: 1, analyzed: 1, unavailable: 0, skipped: 0 },
+      packages: [
+        {
+          status: "analyzed",
+          changedPackage: changed("beacon", null),
+          diff,
+          issues: [],
+          baselineFailures: [],
+        },
+      ],
+      lockfileFindings: [],
+      skipped: [],
+    };
+    const results = (JSON.parse(renderSarifReport(run)) as ParsedSarif).runs[0]
+      .results;
+    expect(results).toEqual([
+      expect.objectContaining({
+        ruleId: "CAPDELTA-CAPABILITY-FS_READ",
+        suppressions: [
+          { kind: "inSource", justification: "reviewed config reader" },
+        ],
+        properties: expect.objectContaining({
+          suppression: "reviewed config reader",
+        }) as unknown,
+      }),
+      expect.objectContaining({
+        ruleId: "CAPDELTA-SIGNAL-NEW-EXTERNAL-ENDPOINT",
+        suppressions: [
+          { kind: "inSource", justification: "reviewed telemetry endpoint" },
+        ],
+        properties: expect.objectContaining({
+          suppression: "reviewed telemetry endpoint",
+        }) as unknown,
+      }),
+    ]);
   });
 
   it("renders an old-side manifest-not-regular failure as an unanalyzable error (ADR-019)", () => {
@@ -1095,6 +1173,12 @@ describe("renderSarifReport", () => {
         expect.objectContaining({
           ruleId: "CAPDELTA-SHAPE-DYNAMIC-OR-NATIVE-CODE",
           level: "error",
+          suppressions: [
+            {
+              kind: "inSource",
+              justification: "[version 1.2.13] reviewed prebuilt binding",
+            },
+          ],
           properties: expect.objectContaining({
             suppression: {
               status: "all",
@@ -1130,6 +1214,7 @@ describe("renderSarifReport", () => {
         status: "partial",
         reasons: ["[version 1.2.13] reviewed telemetry"],
       });
+      expect(shape?.suppressions).toBeUndefined();
       expect(shape?.message.text).toContain(
         "1 of 2 participants suppressed ([version 1.2.13] reviewed telemetry); the others still gate.",
       );

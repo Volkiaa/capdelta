@@ -32,6 +32,8 @@ export interface ParserSuccess {
   cookedStrings: readonly (readonly [start: number, value: string])[];
   /** Line of a module-scope loop that has no exit condition, if any. */
   topLevelLoop?: { line: number };
+  /** Amaro transform output; offsets refer to this text, not to the request. */
+  transformedSource?: string;
 }
 
 export interface ParserFailure {

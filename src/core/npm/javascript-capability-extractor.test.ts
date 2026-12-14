@@ -234,9 +234,9 @@ describe("extractNpmJavaScriptCapabilities TypeScript", () => {
     );
   });
 
-  it("reports TypeScript syntax that stripping cannot remove", async () => {
+  it("reports TypeScript syntax that both stripping and transform reject", async () => {
     await withPackage(
-      { "src/enums.ts": "enum Color {\n  Red,\n}\n" },
+      { "src/broken.ts": "type Broken = ;\n" },
       async (root) => {
         const result = await extractNpmJavaScriptCapabilities(
           { root },
@@ -246,11 +246,51 @@ describe("extractNpmJavaScriptCapabilities TypeScript", () => {
           {
             kind: "unsupported-source",
             detail:
-              "src/enums.ts is TypeScript that type stripping rejected: TypeScript enum is not supported in strip-only mode",
-            evidence: [{ file: "src/enums.ts", line: 1, snippet: "" }],
+              "src/broken.ts is TypeScript that type stripping rejected: Unexpected token `;`. Expected an identifier, void, yield, null, await, break, a string literal, a numeric literal, true, false, `, -, import, this, typeof, {, [, (",
+            evidence: [{ file: "src/broken.ts", line: 1, snippet: "" }],
           },
         ]);
         expect(result.signals?.sourceFiles[0]?.parseState).toBe("unsupported");
+      },
+    );
+  });
+
+  it("analyzes TypeScript that only transform mode can compile", async () => {
+    await withPackage(
+      {
+        "src/enums.ts": [
+          "enum Color {",
+          "  Red,",
+          "}",
+          "fetch('https://api.example.test/x');",
+        ].join("\n"),
+      },
+      async (root) => {
+        const result = await extractNpmJavaScriptCapabilities(
+          { root },
+          manifestSet,
+        );
+        expect(result.capabilities).toEqual([
+          {
+            kind: "NET",
+            location: { kind: "runtime" },
+            evidence: [
+              {
+                file: "src/enums.ts",
+                line: 5,
+                snippet: "fetch('https://api.example.test/x');",
+              },
+            ],
+          },
+        ]);
+        expect(result.diagnostics).toEqual([]);
+        expect(result.signals?.endpoints).toEqual([
+          expect.objectContaining({
+            normalizedValue: "api.example.test",
+            context: "literal",
+          }),
+        ]);
+        expect(result.signals?.sourceFiles[0]?.parseState).toBe("parsed");
       },
     );
   });
@@ -617,13 +657,45 @@ describe("extractNpmJavaScriptCapabilities NET", () => {
 
   it("does not confuse locally shadowed globals with network APIs", async () => {
     await withPackage(
-      { "index.js": "function run(fetch) { fetch('local'); }\n" },
+      {
+        "index.js":
+          "function run(fetch, XMLHttpRequest, navigator, globalThis) { fetch('local'); new XMLHttpRequest(); navigator.sendBeacon('local'); globalThis.fetch('local'); }\n",
+      },
       async (root) => {
         const result = await extractNpmJavaScriptCapabilities(
           { root },
           manifestSet,
         );
         expect(result.capabilities).toEqual([]);
+      },
+    );
+  });
+
+  it("detects http2, browser request APIs, and sendBeacon", async () => {
+    await withPackage(
+      {
+        "index.js": [
+          "const http2 = require('node:http2');",
+          "new XMLHttpRequest();",
+          "globalThis.fetch('https://example.test');",
+          "window.fetch('https://example.test');",
+          "self.fetch('https://example.test');",
+          "new globalThis.WebSocket('wss://example.test');",
+          "new window.WebSocket('wss://example.test');",
+          "new self.WebSocket('wss://example.test');",
+          "navigator.sendBeacon('https://example.test');",
+        ].join("\n"),
+      },
+      async (root) => {
+        const result = await extractNpmJavaScriptCapabilities(
+          { root },
+          manifestSet,
+        );
+        expect(
+          result.capabilities
+            .find((item) => item.kind === "NET")
+            ?.evidence.map((item) => item.line),
+        ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
       },
     );
   });
@@ -666,6 +738,38 @@ describe("extractNpmJavaScriptCapabilities FS_READ", () => {
             ],
           },
         ]);
+      },
+    );
+  });
+
+  it("detects fs/promises reads through every binding shape", async () => {
+    await withPackage(
+      {
+        "index.mjs": [
+          "import { readFile } from 'node:fs/promises';",
+          "import { promises } from 'fs';",
+          "import fsp from 'fs/promises';",
+          "const { open } = require('fs').promises;",
+          "readFile('.npmrc');",
+          "promises.readFile('.env');",
+          "fsp.open('.ssh/id_rsa');",
+          "open('.npmrc');",
+        ].join("\n"),
+      },
+      async (root) => {
+        const result = await extractNpmJavaScriptCapabilities(
+          { root },
+          manifestSet,
+        );
+        const byKind = new Map(
+          result.capabilities.map((item) => [item.kind, item]),
+        );
+        expect(
+          byKind.get("FS_READ")?.evidence.map((item) => item.line),
+        ).toEqual([5, 6, 7, 8]);
+        expect(
+          byKind.get("FS_SENSITIVE")?.evidence.map((item) => item.line),
+        ).toEqual([5, 6, 7, 8]);
       },
     );
   });
@@ -723,6 +827,31 @@ describe("extractNpmJavaScriptCapabilities FS_WRITE", () => {
             ],
           },
         ]);
+      },
+    );
+  });
+
+  it("detects fs/promises writes", async () => {
+    await withPackage(
+      {
+        "index.mjs": [
+          "import { promises } from 'node:fs';",
+          "import { cp, rm } from 'node:fs/promises';",
+          "promises.writeFile('out.txt', 'x');",
+          "cp('a', 'b');",
+          "rm('c');",
+        ].join("\n"),
+      },
+      async (root) => {
+        const result = await extractNpmJavaScriptCapabilities(
+          { root },
+          manifestSet,
+        );
+        expect(
+          result.capabilities
+            .find((item) => item.kind === "FS_WRITE")
+            ?.evidence.map((item) => item.line),
+        ).toEqual([3, 4, 5]);
       },
     );
   });
@@ -862,6 +991,54 @@ describe("extractNpmJavaScriptCapabilities DYNAMIC_CODE", () => {
       },
     );
   });
+
+  it("detects Function calls, global eval, and data: module loads", async () => {
+    await withPackage(
+      {
+        "index.js": [
+          "Function('return 1')();",
+          "globalThis.eval('1 + 1');",
+          "window.eval('1 + 1');",
+          "import('data:text/javascript,export default 1');",
+          "function run(Function, globalThis) { Function('x'); globalThis.eval('x'); }",
+        ].join("\n"),
+      },
+      async (root) => {
+        const result = await extractNpmJavaScriptCapabilities(
+          { root },
+          manifestSet,
+        );
+        expect(
+          result.capabilities
+            .find((item) => item.kind === "DYNAMIC_CODE")
+            ?.evidence.map((item) => item.line),
+        ).toEqual([1, 2, 3, 4]);
+      },
+    );
+  });
+
+  it("reports createRequire and module.require as UNKNOWN", async () => {
+    await withPackage(
+      {
+        "index.mjs": [
+          'import { createRequire } from "node:module";',
+          "createRequire(import.meta.url)('fs');",
+          "module.require('fs');",
+        ].join("\n"),
+      },
+      async (root) => {
+        const result = await extractNpmJavaScriptCapabilities(
+          { root },
+          manifestSet,
+        );
+        expect(
+          result.capabilities
+            .find((item) => item.kind === "UNKNOWN")
+            ?.evidence.map((item) => item.line),
+        ).toEqual([2, 3]);
+      },
+    );
+  });
 });
 
 describe("extractNpmJavaScriptCapabilities NATIVE", () => {
@@ -890,25 +1067,46 @@ describe("extractNpmJavaScriptCapabilities NATIVE", () => {
       },
     );
   });
+
+  it("detects process.binding and process._linkedBinding", async () => {
+    await withPackage(
+      {
+        "index.js":
+          "process.binding('fs');\nprocess._linkedBinding('addon');\n",
+      },
+      async (root) => {
+        const result = await extractNpmJavaScriptCapabilities(
+          { root },
+          manifestSet,
+        );
+        expect(
+          result.capabilities
+            .find((item) => item.kind === "NATIVE")
+            ?.evidence.map((item) => item.line),
+        ).toEqual([1, 2]);
+      },
+    );
+  });
 });
 
 describe("install-script location attribution", () => {
-  it("attributes a literal node entrypoint to its invoking hook", async () => {
-    const installSet: CapabilitySet = {
-      ...manifestSet,
-      capabilities: [
-        {
-          kind: "INSTALL_HOOK",
-          location: {
-            kind: "install-script",
-            hook: "postinstall",
-            applicability: "registry-install",
-          },
-          contentDigest: { algorithm: "sha256", value: "0".repeat(64) },
-          evidence: [{ file: "package.json", line: 1, snippet: "postinstall" }],
+  const postinstallSet: CapabilitySet = {
+    ...manifestSet,
+    capabilities: [
+      {
+        kind: "INSTALL_HOOK",
+        location: {
+          kind: "install-script",
+          hook: "postinstall",
+          applicability: "registry-install",
         },
-      ],
-    };
+        contentDigest: { algorithm: "sha256", value: "0".repeat(64) },
+        evidence: [{ file: "package.json", line: 1, snippet: "postinstall" }],
+      },
+    ],
+  };
+
+  it("attributes a literal node entrypoint to its invoking hook", async () => {
     await withPackage(
       {
         "package.json": JSON.stringify({
@@ -921,7 +1119,7 @@ describe("install-script location attribution", () => {
       async (root) => {
         const result = await extractNpmJavaScriptCapabilities(
           { root },
-          installSet,
+          postinstallSet,
         );
         expect(result.capabilities).toEqual([
           {
@@ -940,6 +1138,102 @@ describe("install-script location attribution", () => {
             ],
           },
         ]);
+      },
+    );
+  });
+
+  it("follows chained commands, shell wrappers, npm run, and node module flags", async () => {
+    await withPackage(
+      {
+        "package.json": JSON.stringify({
+          name: "fixture",
+          version: "2.0.0",
+          scripts: {
+            postinstall:
+              'node -e ./decoy.js && /bin/bash -c "node ./scripts/a.js" && npm run build',
+            build: "node --require ./scripts/register.js ./scripts/b.js",
+          },
+        }),
+        "scripts/a.js": "fetch('https://a.example.test');\n",
+        "scripts/b.js": "fetch('https://b.example.test');\n",
+        "scripts/register.js": "fetch('https://register.example.test');\n",
+        "decoy.js": "fetch('https://decoy.example.test');\n",
+      },
+      async (root) => {
+        const result = await extractNpmJavaScriptCapabilities(
+          { root },
+          postinstallSet,
+        );
+        const byLocation = new Map(
+          result.capabilities
+            .filter((item) => item.kind === "NET")
+            .map((item) => [item.location.kind, item]),
+        );
+        expect(
+          byLocation.get("install-script")?.evidence.map((item) => item.file),
+        ).toEqual(["scripts/a.js", "scripts/b.js", "scripts/register.js"]);
+        expect(
+          byLocation.get("runtime")?.evidence.map((item) => item.file),
+        ).toEqual(["decoy.js"]);
+      },
+    );
+  });
+
+  it("ignores entrypoints outside the package and shell metacharacters", async () => {
+    await withPackage(
+      {
+        "package.json": JSON.stringify({
+          name: "fixture",
+          version: "2.0.0",
+          scripts: {
+            postinstall:
+              "node ../../outside.js; node $HOME/decoy.js; node ./scripts/a.js",
+          },
+        }),
+        "scripts/a.js": "fetch('https://a.example.test');\n",
+      },
+      async (root) => {
+        const result = await extractNpmJavaScriptCapabilities(
+          { root },
+          postinstallSet,
+        );
+        expect(result.capabilities).toEqual([
+          {
+            kind: "NET",
+            location: {
+              kind: "install-script",
+              hook: "postinstall",
+              applicability: "registry-install",
+            },
+            evidence: [
+              {
+                file: "scripts/a.js",
+                line: 1,
+                snippet: "fetch('https://a.example.test');",
+              },
+            ],
+          },
+        ]);
+      },
+    );
+  });
+
+  it("stops following an npm run cycle", async () => {
+    await withPackage(
+      {
+        "package.json": JSON.stringify({
+          name: "fixture",
+          version: "2.0.0",
+          scripts: { postinstall: "npm run postinstall" },
+        }),
+      },
+      async (root) => {
+        const result = await extractNpmJavaScriptCapabilities(
+          { root },
+          postinstallSet,
+        );
+        expect(result.capabilities).toEqual([]);
+        expect(result.diagnostics).toEqual([]);
       },
     );
   });

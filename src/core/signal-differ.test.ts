@@ -243,6 +243,41 @@ describe("signal differ", () => {
       diffSignals(set({ sourceFiles: [file] }), set({ sourceFiles: [file] })),
     ).toEqual([]);
   });
+
+  it("counts only unparseable and unreadable bytes, not unsupported source", () => {
+    const result = diffSignals(
+      set(),
+      set({
+        sourceFiles: [
+          {
+            file: "typed.ts",
+            byteLength: 120,
+            entropyMilliBitsPerByte: 5_000,
+            parseState: "unsupported",
+          },
+          {
+            file: "broken.js",
+            byteLength: 60,
+            entropyMilliBitsPerByte: 5_000,
+            parseState: "unparseable",
+          },
+        ],
+      }),
+    );
+
+    expect(result).toEqual([
+      expect.objectContaining({
+        kind: "unparseable-bytes-growth",
+        detail: "unparseable/unsupported source bytes grew from 0 to 60 (+60)",
+        evidence: [{ file: "broken.js", line: 1, snippet: "" }],
+      }),
+      expect.objectContaining({
+        kind: "unparseable-file",
+        detail: "broken.js is unparseable (60 bytes)",
+        evidence: [{ file: "broken.js", line: 1, snippet: "" }],
+      }),
+    ]);
+  });
 });
 
 describe("import-time unbounded loop signal", () => {

@@ -45,7 +45,7 @@ import {
   ManifestAnalysisPipelineError,
   analyzeManifestPackages,
   createManifestAnalysisPipeline,
-} from "./manifest-analysis-pipeline.js";
+} from "./capability-analysis-pipeline.js";
 import type { CapdeltaConfig } from "./capdelta-config.js";
 import { buildRunReport } from "./reporter.js";
 import { diffNpmLockfiles } from "./npm/lockfile-differ.js";

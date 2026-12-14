@@ -4,6 +4,7 @@ import {
   GitHubContentsConfigurationError,
   GitHubContentsContractError,
   retrieveBaseLockfile,
+  retrieveCommitLockfile,
   type GitHubContentsClient,
   type GitHubContentsResponse,
 } from "./base-lockfile-retriever.js";
@@ -181,5 +182,30 @@ describe("retrieveBaseLockfile", () => {
         }),
       ),
     ).rejects.toThrow("not valid UTF-8");
+  });
+
+  it("labels head-side retrieval failures as the head lockfile", async () => {
+    const request = {
+      owner: "o",
+      repo: "r",
+      path: "package-lock.json",
+      ref: REF,
+      side: "head" as const,
+    };
+    await expect(
+      retrieveCommitLockfile(
+        { ...request, maxBytes: 3 },
+        clientWith(encoded("four")),
+      ),
+    ).rejects.toThrow("head lockfile exceeds the 3 byte limit");
+
+    const failing: GitHubContentsClient = {
+      getContent: vi
+        .fn()
+        .mockRejectedValue(Object.assign(new Error("boom"), { status: 500 })),
+    };
+    await expect(retrieveCommitLockfile(request, failing)).rejects.toThrow(
+      "inspecting the head lockfile",
+    );
   });
 });

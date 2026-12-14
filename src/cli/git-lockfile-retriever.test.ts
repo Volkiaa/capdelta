@@ -151,6 +151,47 @@ describe("Git lockfile retriever", () => {
     ).resolves.toBeNull();
   });
 
+  it("diffs a named lockfile below the working directory", async () => {
+    const cwd = await createRepository(false);
+    const app = join(cwd, "packages", "app");
+    await mkdir(app, { recursive: true });
+    await writeFile(join(app, "package-lock.json"), BASE_LOCKFILE, "utf8");
+    await git(cwd, "add", ".");
+    await git(cwd, "commit", "--quiet", "-m", "test: add an app lockfile");
+    await writeFile(
+      join(app, "package-lock.json"),
+      BASE_LOCKFILE.replace("1.0.0", "2.0.0"),
+      "utf8",
+    );
+
+    const inspection = await inspectGitLockfileChange(
+      "HEAD",
+      cwd,
+      {},
+      "packages/app/package-lock.json",
+    );
+    expect(inspection.changed).toBe(true);
+    if (!inspection.changed) throw new Error("expected a changed lockfile");
+    await expect(
+      readGitBaseLockfile(
+        inspection.commit,
+        cwd,
+        1024,
+        "packages/app/package-lock.json",
+      ),
+    ).resolves.toBe(BASE_LOCKFILE);
+  });
+
+  it("rejects a lockfile path that is not normalized relative POSIX", async () => {
+    const cwd = await createRepository(true);
+    await expect(
+      inspectGitLockfileChange("HEAD", cwd, {}, "../package-lock.json"),
+    ).rejects.toThrow("must be a normalized relative POSIX path");
+    await expect(
+      readGitBaseLockfile("HEAD", cwd, 1024, "/package-lock.json"),
+    ).rejects.toThrow("must be a normalized relative POSIX path");
+  });
+
   describe("readGitBaseFile (generic policy reads)", () => {
     async function committed(
       files: Record<string, string>,

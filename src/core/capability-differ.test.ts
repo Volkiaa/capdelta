@@ -49,12 +49,17 @@ function command(name: string, target: string): CommandEntrypointCapability {
   };
 }
 
-function dependency(name: string, requirement: string): DependencyCapability {
+function dependency(
+  name: string,
+  requirement: string,
+  targetName?: string,
+): DependencyCapability {
   return {
     kind: "DEPENDENCY",
     location: { kind: "manifest" },
     name,
     requirement,
+    ...(targetName === undefined ? {} : { targetName }),
     evidence: EVIDENCE,
   };
 }
@@ -144,6 +149,31 @@ describe("diffManifestCapabilities", () => {
     const newest = set("2.0.0", [dependency("kept", "2")]);
 
     expect(diffManifestCapabilities(old, newest).findings).toEqual([]);
+  });
+
+  it("reports a dependency alias target swap", () => {
+    const old = set("1.0.0", [dependency("wrapper", "npm:real@1.0.0", "real")]);
+    const newest = set("2.0.0", [
+      dependency("wrapper", "npm:real@1.0.0", "other"),
+    ]);
+
+    const result = diffManifestCapabilities(old, newest);
+
+    expect(result.findings).toHaveLength(1);
+    const finding = result.findings[0];
+    expect(finding?.severity).toBe("LOW");
+    expect(finding?.change).toBe("changed");
+    expect(finding?.capability).toEqual({
+      kind: "DEPENDENCY",
+      location: { kind: "manifest" },
+      name: "wrapper",
+      requirement: "npm:real@1.0.0",
+      targetName: "other",
+      evidence: EVIDENCE,
+    });
+    expect(finding?.previous).toEqual(
+      expect.objectContaining({ targetName: "real" }),
+    );
   });
 
   it("emits a full manifest report for a newly added package", () => {

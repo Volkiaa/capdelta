@@ -27,6 +27,7 @@ import {
   signalGuidance,
   type Guidance,
 } from "./finding-guidance.js";
+import { isRecord } from "./guards.js";
 import { isNormalizedRelativePosixPath } from "./repository-path.js";
 import { compareText } from "./compare.js";
 import {
@@ -51,6 +52,8 @@ interface SarifResult {
   level: "error" | "warning" | "note";
   message: { text: string };
   locations: readonly unknown[];
+  /** SARIF-standard view of the same reviewed reason `properties.suppression` carries. */
+  suppressions?: readonly { kind: "inSource"; justification: string }[];
   properties: Record<string, unknown>;
 }
 
@@ -294,11 +297,19 @@ function resultFor(
             },
           },
         ];
+  const suppression = sarifSuppressionReason(properties.suppression);
   return {
     ruleId,
     level: sarifLevel(severity),
     message: { text: message },
     locations,
+    ...(suppression === undefined
+      ? {}
+      : {
+          suppressions: [
+            { kind: "inSource" as const, justification: suppression },
+          ],
+        }),
     properties: {
       ...properties,
       severity,
@@ -558,4 +569,21 @@ function shapeSuppression(reasons: readonly (string | undefined)[]): {
 
 function suppressionText(reason: string | undefined): string {
   return reason === undefined ? "" : ` Suppressed (${reason})`;
+}
+
+function sarifSuppressionReason(value: unknown): string | undefined {
+  if (typeof value === "string") return truncate(value, MAX_VALUE_CHARS);
+  if (
+    !isRecord(value) ||
+    value.status !== "all" ||
+    !Array.isArray(value.reasons)
+  ) {
+    return undefined;
+  }
+  const reasons = value.reasons.filter(
+    (reason): reason is string =>
+      typeof reason === "string" && reason.length > 0,
+  );
+  if (reasons.length === 0) return undefined;
+  return truncate(reasons.join("; "), MAX_VALUE_CHARS);
 }

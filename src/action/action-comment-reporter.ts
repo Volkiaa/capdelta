@@ -24,9 +24,12 @@ import {
 } from "../core/run-severity.js";
 import { truncate } from "../core/report-builder.js";
 import { isPermissionRefusal } from "./permission-refusal.js";
+import { createHash } from "node:crypto";
 
 export const COMMENT_MARKER = "<!-- capdelta:capability-report:v2 -->";
+const DEFAULT_LOCKFILE_PATH = "package-lock.json";
 const LEGACY_COMMENT_MARKERS = ["<!-- capdelta:manifest-report:v1 -->"];
+const MAX_MARKER_SLUG_CHARS = 48;
 const DEFAULT_MAX_COMMENT_CHARS = 60_000;
 const DEFAULT_MAX_ROWS = 10;
 const MAX_IDENTITY_CHARS = 120;
@@ -39,6 +42,32 @@ const FINDING_SEVERITY_ORDER = {
   LOW: 3,
   INFO: 4,
 } as const;
+
+/**
+ * A `[a-z0-9-]` slug for one lockfile path, suffixed with a hash of the exact
+ * path so two paths that sanitize alike never share an artifact or comment.
+ */
+export function lockfileSlug(lockfilePath: string, maxLength: number): string {
+  const slug = lockfilePath
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, maxLength)
+    .replace(/-+$/u, "");
+  const digest = createHash("sha256")
+    .update(lockfilePath)
+    .digest("hex")
+    .slice(0, 8);
+  return slug.length === 0 ? digest : `${slug}-${digest}`;
+}
+
+/** One sticky comment per lockfile, so a monorepo run keeps them apart. */
+export function commentMarkerForLockfile(lockfilePath?: string): string {
+  if (lockfilePath === undefined || lockfilePath === DEFAULT_LOCKFILE_PATH) {
+    return COMMENT_MARKER;
+  }
+  return `<!-- capdelta:capability-report:v2:${lockfileSlug(lockfilePath, MAX_MARKER_SLUG_CHARS)} -->`;
+}
 
 const ANALYSIS_ISSUE_LABELS: Readonly<Record<AnalysisIssueClass, string>> = {
   "integrity-mismatch": "integrity mismatch",
@@ -69,6 +98,7 @@ type FindingRow =
 
 export interface ActionCommentOptions {
   artifactName?: string;
+  lockfilePath?: string;
   maxCharacters?: number;
   maxRows?: number;
 }
@@ -106,6 +136,7 @@ export interface CommentDelivery {
   repo: string;
   issueNumber: number;
   body: string;
+  lockfilePath?: string;
   readOnlyReason: "fork" | "token-denied" | null;
   addJobSummary(body: string): Promise<void>;
   warn(message: string): void;
@@ -132,6 +163,7 @@ export function renderActionComment(
   const maxCharacters = options.maxCharacters ?? DEFAULT_MAX_COMMENT_CHARS;
   const maxRows = options.maxRows ?? DEFAULT_MAX_ROWS;
   const artifactName = options.artifactName ?? "capdelta-report.json";
+  const lockfilePath = options.lockfilePath;
   if (!Number.isSafeInteger(maxCharacters) || maxCharacters <= 0) {
     throw new ActionCommentConfigurationError(
       "maxCharacters must be a positive safe integer",
@@ -145,13 +177,20 @@ export function renderActionComment(
 
   const guidance = collectGuidance(report);
   // PLAN §4.5
-  const base = fitBaseComment(report, artifactName, maxRows, maxCharacters);
+  const base = fitBaseComment(
+    report,
+    artifactName,
+    lockfilePath,
+    maxRows,
+    maxCharacters,
+  );
   let body = base.body;
   let shown = 0;
   for (let candidate = 1; candidate <= guidance.length; candidate += 1) {
     const next = buildComment(
       report,
       artifactName,
+      lockfilePath,
       base.rows,
       guidance.slice(0, candidate),
       null,
@@ -165,6 +204,7 @@ export function renderActionComment(
     const withNotice = buildComment(
       report,
       artifactName,
+      lockfilePath,
       base.rows,
       guidance.slice(0, shown),
       omitted,
@@ -177,11 +217,19 @@ export function renderActionComment(
 function fitBaseComment(
   report: JsonRunReport,
   artifactName: string,
+  lockfilePath: string | undefined,
   maxRows: number,
   maxCharacters: number,
 ): { rows: number; body: string } {
   for (let rows = maxRows; rows >= 0; rows -= 1) {
-    const body = buildComment(report, artifactName, rows, [], null);
+    const body = buildComment(
+      report,
+      artifactName,
+      lockfilePath,
+      rows,
+      [],
+      null,
+    );
     if (Array.from(body).length <= maxCharacters) return { rows, body };
   }
   throw new ActionCommentContractError(
@@ -218,7 +266,7 @@ export async function publishStickyComment(
       ...comments.filter(
         (comment) =>
           comment.authorLogin === "github-actions[bot]" &&
-          hasCommentMarker(comment.body),
+          hasCommentMarker(comment.body, delivery.lockfilePath),
       ),
     );
     if (comments.length < 100) break;
@@ -295,17 +343,24 @@ async function writeSummaryFallback(
   return { status: "summary-only", reason };
 }
 
+function scopedHeading(lockfilePath: string | undefined): string {
+  return lockfilePath === undefined || lockfilePath === DEFAULT_LOCKFILE_PATH
+    ? "## capdelta dependency review"
+    : `## capdelta dependency review: ${escapeMarkdownText(lockfilePath, MAX_IDENTITY_CHARS)}`;
+}
+
 function buildComment(
   report: JsonRunReport,
   artifactName: string,
+  lockfilePath: string | undefined,
   maxRows: number,
   guidance: readonly GuidanceRow[],
   omittedGuidance: number | null,
 ): string {
   const severity = assessRunSeverity(report);
   const lines = [
-    COMMENT_MARKER,
-    "## capdelta dependency review",
+    commentMarkerForLockfile(lockfilePath),
+    scopedHeading(lockfilePath),
     "",
     report.firstRun
       ? "**First run:** no base lockfile was found. Review this aggregate capability inventory."
@@ -485,11 +540,20 @@ function compareFindingRows(left: FindingRow, right: FindingRow): number {
   );
 }
 
-function hasCommentMarker(body: string | null): boolean {
-  return (
-    body?.includes(COMMENT_MARKER) === true ||
-    LEGACY_COMMENT_MARKERS.some((marker) => body?.includes(marker) === true)
-  );
+function hasCommentMarker(
+  body: string | null,
+  lockfilePath: string | undefined,
+): boolean {
+  if (body?.includes(commentMarkerForLockfile(lockfilePath)) !== true) {
+    // A non-default lockfile must never adopt another lockfile's comment.
+    if (lockfilePath !== undefined && lockfilePath !== DEFAULT_LOCKFILE_PATH) {
+      return false;
+    }
+    return LEGACY_COMMENT_MARKERS.some(
+      (marker) => body?.includes(marker) === true,
+    );
+  }
+  return true;
 }
 
 function collectIssues(
@@ -704,7 +768,7 @@ function validateDelivery(delivery: CommentDelivery): void {
     delivery.repo.length === 0 ||
     !Number.isSafeInteger(delivery.issueNumber) ||
     delivery.issueNumber <= 0 ||
-    !delivery.body.includes(COMMENT_MARKER)
+    !delivery.body.includes(commentMarkerForLockfile(delivery.lockfilePath))
   ) {
     throw new ActionCommentConfigurationError(
       "comment delivery requires repository identity, PR number, and marker-bearing body",

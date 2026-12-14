@@ -203,6 +203,28 @@ describe("extractNpmManifestCapabilities", () => {
     });
   });
 
+  it("collects optionalDependencies once, letting dependencies win", async () => {
+    const manifest = JSON.stringify({
+      name: SUBJECT.name,
+      version: SUBJECT.version,
+      dependencies: { shared: "^1.0.0" },
+      optionalDependencies: { shared: "^2.0.0", native: "^3.0.0" },
+    });
+    const result = await withManifest(manifest, (root) =>
+      extractNpmManifestCapabilities({ root }, SUBJECT),
+    );
+    expect(result.status).toBe("analyzed");
+    if (result.status !== "analyzed") throw new Error("expected analysis");
+    expect(
+      result.set.capabilities
+        .filter((capability) => capability.kind === "DEPENDENCY")
+        .map((capability) => [capability.name, capability.requirement]),
+    ).toEqual([
+      ["native", "^3.0.0"],
+      ["shared", "^1.0.0"],
+    ]);
+  });
+
   it("records routine install commands without any suppression metadata", async () => {
     // PLAN §6
     const manifest = JSON.stringify({

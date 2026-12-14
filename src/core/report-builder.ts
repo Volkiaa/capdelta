@@ -112,6 +112,7 @@ export function buildRunReport(run: CapabilityAnalysisRun): JsonRunReport {
       status: "unavailable",
       package: reportChangedPackage(item.changedPackage),
       failures,
+      integrity: truncate(item.changedPackage.newIntegrity, MAX_VALUE_CHARS),
       ...(item.exception === undefined
         ? {}
         : {

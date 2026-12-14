@@ -39,6 +39,8 @@ outputs:
     description: GitHub artifact ID for the full JSON report
   highest-severity:
     description: Highest observed severity, or none
+  strict-failed:
+    description: Whether strict mode found unanalyzed content ("true" or "false")
 
 runs:
   using: node24

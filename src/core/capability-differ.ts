@@ -374,8 +374,11 @@ function manifestCapabilityChanged(
         previous.kind !== current.kind || previous.target !== current.target
       );
     case "DEPENDENCY":
-      // PLAN §4.3 asks for dependency additions, not requirement changes.
-      return false;
+      // PLAN §4.3 ignores requirement changes; an alias target swap is a change.
+      return (
+        previous.kind !== current.kind ||
+        (previous.targetName ?? null) !== (current.targetName ?? null)
+      );
     case "RUNTIME_CONSTRAINT":
       return (
         previous.kind !== current.kind ||

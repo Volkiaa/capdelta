@@ -39,9 +39,11 @@ export async function inspectGitLockfileChange(
   base: string,
   cwd: string,
   runtime: GitProcessRuntime = {},
+  lockfilePath: string = LOCKFILE_NAME,
 ): Promise<GitLockfileInspection> {
+  validateLockfilePath(lockfilePath);
   const commit = await resolveBaseCommit(base, cwd, runtime);
-  if (!(await lockfileChanged(commit, cwd, runtime))) {
+  if (!(await pathChanged(commit, cwd, lockfilePath, runtime))) {
     return { changed: false };
   }
   return { changed: true, commit };
@@ -68,14 +70,6 @@ async function resolveBaseCommit(
     throw new CliOperationalError("Git returned an invalid base commit ID");
   }
   return commit;
-}
-
-async function lockfileChanged(
-  commit: string,
-  cwd: string,
-  runtime: GitProcessRuntime,
-): Promise<boolean> {
-  return pathChanged(commit, cwd, LOCKFILE_NAME, runtime);
 }
 
 /**
@@ -135,9 +129,19 @@ export async function readGitBaseLockfile(
   commit: string,
   cwd: string,
   maxBytes: number,
+  lockfilePath: string = LOCKFILE_NAME,
   runtime: GitProcessRuntime = {},
 ): Promise<string | null> {
-  return readGitBaseFile(commit, cwd, LOCKFILE_NAME, maxBytes, runtime);
+  validateLockfilePath(lockfilePath);
+  return readGitBaseFile(commit, cwd, lockfilePath, maxBytes, runtime);
+}
+
+function validateLockfilePath(path: string): void {
+  if (!isNormalizedRelativePosixPath(path)) {
+    throw new CliOperationalError(
+      `${JSON.stringify(path)} must be a normalized relative POSIX path`,
+    );
+  }
 }
 
 /**

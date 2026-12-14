@@ -1,8 +1,8 @@
 # Intelligence lookup
 
-`--intel-url` (and the Action input `intel-url`) asks a platform service whether a
-reviewer confirmed a changed artifact as malicious. ADR-041 is the design and
-`docs/platform.md` ("Consumers") is the operator view.
+`--intel-url` (and the Action input `intel-url`) asks an intelligence service
+whether a reviewer confirmed a changed artifact as malicious. ADR-041 is the
+design.
 
 ## Expected behavior
 
@@ -19,8 +19,9 @@ CRITICAL` the exit code is `1`.
 
 ## Drive
 
-One command runs the whole matrix against a real `capdelta-platform serve`, with
-is-odd 3.0.0 to 3.0.1 as the bump. It needs the network and a fresh `npm run build`.
+One command runs the whole matrix against a local mock intelligence HTTP server,
+with is-odd 3.0.0 to 3.0.1 as the bump. It needs the network and a fresh
+`npm run build`.
 
 ```sh
 .claude/skills/verify-capdelta/bin/intel-drive
@@ -31,6 +32,11 @@ bad URL) with the observed and expected exit code and finding kinds, and exits 1
 any mismatch. Evidence lands in `<evidence dir>/<run-id>/intel/`, including
 `service.log`. `INTEL_DRIVE_PORT` changes the port (default 18811).
 
+The mock answers `GET /v1/findings?ecosystem=npm&digest=<sha512>` with the
+`IntelFindingView` shape from `src/core/intel-client.ts`, and its `POST /__verdict`
+control route moves the mocked verdict from `suspected` to `confirmed-malicious` to
+`retracted`.
+
 `replay record <label>` runs this drive and keeps one line per state in
 `intel-matrix.txt` with the state, the observed exit code and the observed finding
 kinds. It strips the evidence path and port first, so two runs compare equal.
@@ -40,5 +46,5 @@ registry is unreachable.
 ## Not covered
 
 The Action path. `bin/action-drive` drives its confirmed and retracted states
-against the same service; `src/action/run-action.test.ts` covers the rest, and
+against the same mock; `src/action/run-action.test.ts` covers the rest, and
 `dist/action/` must be rebuilt (`npm run package:action`) after any core change.

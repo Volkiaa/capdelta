@@ -1,31 +1,84 @@
 # CLI reference
 
-This page documents every capdelta CLI flag, exit code, and allowlist or unanalyzable exception, with worked examples. Back to the [README](../README.md).
+This page documents every capdelta CLI flag, exit code, and allowlist or
+unanalyzable exception, with worked examples. Back to the [README](../README.md).
 
-Machine-readable output:
-
-```bash
-node dist/cli.js --base main --format json
-```
-
-The intended published interface is:
+## Quick start
 
 ```bash
-npx capdelta --base main
+GITHUB_TOKEN=… npx capdelta --repo owner/name --pr 42     # a pull request, no clone
+npx capdelta --repo owner/name --base main --head feature # two branches
+npx capdelta --base origin/main                           # working tree vs Git
+npx capdelta --old-lockfile old.json --new-lockfile package-lock.json
+npx capdelta --base main --format sarif --output report.sarif
+npx capdelta --version
 ```
 
-The npm package is still marked private and has not been published, so use the
-built entrypoint during development.
+When running from a local source checkout instead of `npx`, build once (`npm ci --ignore-scripts && npm run build`) and run `node dist/cli.js`.
+
+## Comparison modes
+
+capdelta picks the mode from the flags you pass:
+
+- **Local Git mode** (`--base <ref>`) resolves the base ref to an immutable
+  commit and compares it with the working tree. `--lockfile` selects a lockfile
+  below the current directory.
+- **GitHub repository mode** (`--repo <owner/name|url>`) reads both sides
+  through the GitHub REST API, without cloning. `--pr` resolves the pull
+  request's base and head commits and takes the no-op path when the selected
+  lockfile did not change. Without `--pr`, `--base` and `--head` name the two
+  refs; either defaults to the repository default branch.
+- **Local lockfile pair mode** (`--old-lockfile` plus `--new-lockfile`) reads
+  both files directly. `--new-lockfile` alone is first-run mode: every package
+  is reported as newly added.
+
+`--base` and `--repo` combine on purpose: `--repo owner/name --base main` reads
+the base at `main`. `--pr` cannot be combined with `--head` or `--base`, and the
+local pair cannot be combined with any Git or GitHub selector.
+
+## Flags
+
+| Flag                    | Behavior                                                                                                                         |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `--base <ref>`          | Git revision used as the baseline; with `--repo`, the base branch (default: the repository default branch)                       |
+| `--repo <owner/name>`   | Analyze a GitHub repository through the REST API without cloning; accepts `owner/name` or `https://github.com/owner/name(.git)?` |
+| `--head <ref>`          | Head ref or SHA for `--repo` mode (default: the repository default branch)                                                       |
+| `--pr <number>`         | Pull request number for `--repo` mode; resolves the base and head SHAs and the changed files                                     |
+| `--lockfile <path>`     | Lockfile to diff, relative to the working directory or repository root (default: `package-lock.json`); also the SARIF location   |
+| `--old-lockfile <path>` | Baseline lockfile read directly from disk; requires `--new-lockfile`                                                             |
+| `--new-lockfile <path>` | Current lockfile read directly from disk; without `--old-lockfile` this is first-run mode                                        |
+| `--format <format>`     | Report format: `text` (default), `json`, or `sarif`                                                                              |
+| `--output <path>`       | Write the report to a file instead of stdout; the gate message still goes to stderr                                              |
+| `--config <path>`       | Allowlist config path (default: `.capdelta.yml`); read from the base commit in Git and GitHub modes, from disk in pair mode      |
+| `--fail-on <severity>`  | Exit 1 at or above `CRITICAL` (default), `HIGH`, `MEDIUM`, `LOW`, `INFO`, or never with `none`                                   |
+| `--strict`              | Exit 2 when any content is unanalyzed; takes precedence over `--fail-on`                                                         |
+| `--intel-url <url>`     | Query a shared intelligence feed for artifacts reviewers confirmed malicious (https, or http on localhost, 127.0.0.1, [::1])     |
+| `--version`             | Print `capdelta <version>` and exit 0                                                                                            |
+| `--help`                | Show the usage text and exit 0                                                                                                   |
+
+`--repo` reads `GITHUB_TOKEN`, then `GH_TOKEN`, from the environment. Without a
+token the GitHub API is rate-limited quickly; a 403 refusal names the token to
+set, and the token itself never appears in output.
+
+## Report formats
+
+`--format text` is the human report. `--format json` emits the schema-v5 report
+documented in [docs/PLAN.md](PLAN.md); `summary.gateSeverity` holds exactly what
+`--fail-on` evaluates. `--format sarif` emits SARIF 2.1.0 for code scanning,
+with integrity-mismatch results located at the `--lockfile` path.
+
+`--output <path>` writes the formatted report to that file (relative to the
+current directory) instead of stdout. The severity, strict, and operational
+messages still go to stderr, so a report written to a file can be consumed
+without losing the exit reason.
+
+Configuration accepts either the bounded `.capdelta.yml` YAML subset or a strict JSON document (for example `.capdelta.json`) using the exact same `allowlist` and `unanalyzable` schema.
 
 ## CLI behavior
 
-```text
-Usage: capdelta --base <ref> [--format text|json] [--config path] [--fail-on severity] [--strict] [--intel-url url]
-```
-
 - The base ref is resolved to an immutable commit. Git is invoked with argument
   arrays and no shell; the validated base blob is read by object ID.
-- If `package-lock.json` is unchanged, capdelta exits `0` with no output and
+- If the selected lockfile is unchanged, capdelta exits `0` with no output and
   performs no lockfile parsing, extraction, or network access.
 - An untracked, newly added lockfile enters first-run mode. Text stays
   aggregate-only; JSON retains every package report.
@@ -69,9 +122,17 @@ could not be fetched or analyzed` to stderr and exits `1`.
 |  `0` | Nothing reached the `--fail-on` threshold and no package failed operationally, or the lockfile is unchanged |
 |  `1` | A finding reached the threshold, or an operational failure; see stderr, unless `--strict` selects exit 2    |
 |  `2` | `--strict` found unanalyzed content; takes precedence over severity and operational failure                 |
-| `64` | Invalid usage, including a malformed `--intel-url`                                                          |
+| `64` | Invalid usage, including a malformed `--intel-url` or an invalid flag combination                           |
 
-`--intel-url` asks a capdelta platform service whether a reviewer confirmed a changed artifact as malicious. It sends only the artifact digest. A confirmed match adds a CRITICAL lockfile finding, and an unreachable service becomes a warning. Setup, privacy and failure behavior are in [platform.md](platform.md#consumers). The setting is never read from `.capdelta.yml` (ADR-015, ADR-041).
+## Shallow clones
+
+Local Git mode resolves `--base` with `git rev-parse`. In a shallow clone
+(`actions/checkout` defaults to `fetch-depth: 1`) the base commit may be
+missing, so set `fetch-depth: 0` on the checkout step or fetch the base ref
+first. GitHub repository mode needs no clone at all, and the GitHub Action
+fetches the base lockfile through the API, so `fetch-depth: 1` is enough there.
+
+`--intel-url` queries a compatible HTTP intelligence feed (`GET /v1/findings?ecosystem=npm&digest=...`) for artifacts confirmed malicious. It sends only the artifact digest. A confirmed match adds a CRITICAL lockfile finding, and an unreachable service becomes a warning. The setting is never read from `.capdelta.yml` (ADR-015, ADR-041).
 
 Allowlist exceptions live in `.capdelta.yml` and require a justification. The
 GitHub Action reads this file from the selected base commit (the PR base, or
@@ -80,7 +141,8 @@ that suppresses its own findings. Normally you merge a reviewed exception
 first, then re-run the dependency PR (ADR-015).
 The CLI likewise reads `--config` (default `.capdelta.yml`, relative to the
 current directory) from the `--base` commit and only reports working-tree
-changes to it.
+changes to it. In local lockfile pair mode there is no base commit, so
+`--config` is read directly from disk.
 
 Example:
 
@@ -131,8 +193,7 @@ unanalyzable:
     justification: "Ships 80 MB of prebuilt binaries; reviewed upstream release notes and provenance."
 ```
 
-Every field is required. Get `integrity` by copying the `integrity` field of
-that package and version's `node_modules/...` entry in `package-lock.json`.
+Every field is required. For unexcepted post-verification failures, capdelta prints a ready-to-paste `unanalyzable:` YAML snippet (including `integrity`) in the text report and includes `integrity` in the JSON report so you do not have to look it up manually in `package-lock.json`.
 `version` must be one exact semver, and `integrity` must be one or more
 canonical sha512 SRI tokens. `kind` must be a post-verification failure kind —
 one of the extraction- or manifest-stage kinds ADR-016 classifies as CRITICAL,

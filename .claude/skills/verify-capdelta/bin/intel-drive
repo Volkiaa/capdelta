@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Drives the real CLI against a real platform service through every verdict state.
-# Needs the network once, to fetch is-odd 3.0.0 and 3.0.1 metadata from the registry.
+# Drives the real CLI through every verdict state against a local mock
+# intelligence server. Needs the network once, to fetch is-odd 3.0.0 and 3.0.1
+# metadata from the registry.
 set -u
 BIN="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$BIN/../../../.." && pwd)"
@@ -8,7 +9,7 @@ RUN_ID="${CAPDELTA_VERIFY_RUN_ID:-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
 PORT="${INTEL_DRIVE_PORT:-18811}"
 EVID="${CAPDELTA_VERIFY_EVIDENCE:-$HOME/.local/state/capdelta-verify}/$RUN_ID/intel"
 B="$ROOT/dist"
-[ -f "$B/cli.js" ] && [ -f "$B/platform-cli.js" ] || { echo "intel-drive: run npm run build first" >&2; exit 1; }
+[ -f "$B/cli.js" ] || { echo "intel-drive: run npm run build first" >&2; exit 1; }
 R="$(mktemp -d "${TMPDIR:-/tmp}/capdelta-verify-$RUN_ID-intel-XXXXXX")"
 D="$(mktemp -d "${TMPDIR:-/tmp}/capdelta-verify-$RUN_ID-svc-XXXXXX")"
 mkdir -p "$EVID"
@@ -40,21 +41,69 @@ cp lock-3.0.0.json package-lock.json && git add package.json package-lock.json &
 cp lock-3.0.1.json package-lock.json && git commit -qam head
 
 DIG="$(cat "$D/digest")"
-OUT="$(node "$B/platform-cli.js" reviewer-token --name alice)"
-TOKEN="$(echo "$OUT" | sed -n 1p)"
-echo "{ $(echo "$OUT" | sed -n 2p) }" > "$D/reviewers.json"
-cat > "$D/seed.mjs" <<JS
-import { JsonStore } from "$B/platform/json-store.js";
-import { FindingStore } from "$B/platform/intel/finding-store.js";
-import { createFinding } from "$B/platform/intel/finding.js";
-const s = new FindingStore(new JsonStore({ root: "$D/data" }));
-const f = createFinding({ecosystem:"npm",name:"is-odd",version:"3.0.1",digest:"$DIG",analyzerVersion:"verify",ruleKey:"verify:drive",summary:"verify drive finding",severity:"CRITICAL",confidence:"medium",evidence:[{file:"index.js",line:1,excerpt:"x"}]}, new Date());
-await s.putIfAbsent(f); console.log(f.id);
+cat > "$D/intel-mock.mjs" <<'JS'
+import { createServer } from "node:http";
+
+const port = Number(process.argv[2]);
+const digest = process.argv[3];
+const verdicts = new Set(["suspected", "confirmed-malicious", "retracted"]);
+const finding = {
+  id: "verify-finding",
+  ecosystem: "npm",
+  name: "is-odd",
+  version: "3.0.1",
+  digest,
+};
+let verdict = "suspected";
+
+function send(response, status, body) {
+  const payload = JSON.stringify(body);
+  response.writeHead(status, {
+    "content-type": "application/json",
+    "content-length": Buffer.byteLength(payload),
+  });
+  response.end(payload);
+}
+
+createServer((request, response) => {
+  const url = new URL(request.url, "http://127.0.0.1");
+  if (request.method === "GET" && url.pathname === "/v1/findings") {
+    const matches =
+      url.searchParams.get("ecosystem") === "npm" &&
+      url.searchParams.get("digest") === digest;
+    send(response, 200, {
+      findings: matches ? [{ ...finding, verdict }] : [],
+    });
+    return;
+  }
+  if (request.method === "POST" && url.pathname === "/__verdict") {
+    let body = "";
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      const next = JSON.parse(body).verdict;
+      if (!verdicts.has(next)) {
+        send(response, 400, { error: "unknown verdict" });
+        return;
+      }
+      verdict = next;
+      send(response, 200, { verdict });
+    });
+    return;
+  }
+  send(response, 404, { error: "not found" });
+}).listen(port, "127.0.0.1", () => {
+  console.log(`intel mock listening on ${port}`);
+});
 JS
-ID="$(node "$D/seed.mjs")"
-node "$B/platform-cli.js" serve --data "$D/data" --port "$PORT" --reviewers "$D/reviewers.json" > "$EVID/service.log" 2>&1 &
+
+node "$D/intel-mock.mjs" "$PORT" "$DIG" > "$EVID/service.log" 2>&1 &
 P=$!
-for _ in 1 2 3 4 5 6 7 8 9 10; do curl -sf "http://127.0.0.1:$PORT/v1/feed" >/dev/null 2>&1 && break; sleep 1; done
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  curl -sf "http://127.0.0.1:$PORT/v1/findings" >/dev/null 2>&1 && break
+  sleep 1
+done
 U="http://127.0.0.1:$PORT"
 fails=0
 
@@ -75,17 +124,18 @@ PY
   if [ "$code" = "$want_exit" ] && [ "$got" = "$want_kinds" ]; then s=ok; else s=MISMATCH; fails=$((fails+1)); fi
   printf '%-10s %-24s exit %s (want %s) kinds %s (want %s)\n' "$s" "$label" "$code" "$want_exit" "$got" "$want_kinds"
 }
-post() {
-  curl -s -o /dev/null -w "POST $1 -> %{http_code}\n" -X POST -H "authorization: Bearer $TOKEN" \
-    -H 'content-type: application/json' -d "$2" "$U/v1/findings/$ID/transitions"
+set_verdict() {
+  code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+    -d "{\"verdict\":\"$1\"}" "$U/__verdict")
+  if [ "$code" = 200 ]; then s=ok; else s=MISMATCH; fails=$((fails+1)); fi
+  printf '%-10s %-24s http %s (want 200)\n' "$s" "verdict $1" "$code"
 }
 
 run no-intel 0 none
 run suspected 0 none --intel-url "$U"
-post under-review '{"to":"under-review","reason":"triage"}'
-post confirmed '{"to":"confirmed-malicious","reason":"verify","validation":{"method":"verify","evidenceRefs":[0]}}'
+set_verdict confirmed-malicious
 run confirmed 1 intel-confirmed-malicious --intel-url "$U"
-post retracted '{"to":"retracted","reason":"verify retract"}'
+set_verdict retracted
 run retracted 0 none --intel-url "$U"
 kill -INT "$P"; wait "$P" 2>/dev/null; P=""
 run service-down 0 none --intel-url "$U"
